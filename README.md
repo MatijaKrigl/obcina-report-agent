@@ -3,6 +3,8 @@
 Interaktivna nadzorna plošča za raziskovanje cen stanovanj, lokalnih plač,
 dostopnosti in nepremičninskih transakcij po slovenskih občinah.
 
+**Spletna aplikacija:** [slovenian-real-estate.netlify.app](https://slovenian-real-estate.netlify.app/)
+
 ## Lokalni zagon
 
 Potrebujete Node.js 20.19+ ali 22.12+ in npm.
@@ -59,3 +61,18 @@ Vrednosti iz obeh virov zato niso neposredno primerljive. Pred občinsko
 primerjavo ali izračunom dostopnosti je treba preveriti obdobje, vir,
 manjkajoče vrednosti in število transakcij; majhen vzorec je treba obravnavati
 kot orientacijski rezultat.
+
+## Citiranje
+
+Če vam je projekt koristen, prosimo, citirajte naše delo:
+
+```bibtex
+@inproceedings{hcisi2026realestate,
+  author    = {Timen Bobnar and Matija Krigl and Urša Kumelj and Ciril Bohak},
+  title     = {Access to Real Estate in Different Parts of Slovenia},
+  booktitle = {Proceedings of Human-Computer Interaction Slovenia 2026},
+  series    = {CEUR Workshop Proceedings},
+  address   = {Ljubljana, Slovenia},
+  year      = {2026}
+}
+```

@@ -8,6 +8,7 @@ import {
   type RepresentativePoiCategory,
 } from "@/data/representativePoisLatest";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
+import { localeFor, tr, useLanguage, type Lang } from "@/i18n/LanguageContext";
 import "leaflet/dist/leaflet.css";
 import "leaflet.markercluster";
 import "leaflet.markercluster/dist/MarkerCluster.css";
@@ -66,7 +67,7 @@ type POICategory =
   | "motorway_junction";
 
 type PoiConfig = {
-  label: string;
+  label: { sl: string; en: string };
   icon: string;
   color: string;
   query: string;
@@ -138,7 +139,7 @@ const DEFAULT_POI_CATEGORIES: POICategory[] = /*["grocery", "school", "pharmacy"
 
 const POI_CONFIG: Record<POICategory, PoiConfig> = {
   school: {
-    label: "Šole",
+    label: { sl: "Šole", en: "Schools" },
     icon: "🏫",
     color: "#3498db",
     query: `[out:json][timeout:35];(
@@ -148,7 +149,7 @@ const POI_CONFIG: Record<POICategory, PoiConfig> = {
     );out center;`,
   },
   kindergarten: {
-    label: "Vrtci",
+    label: { sl: "Vrtci", en: "Kindergartens" },
     icon: "🧒",
     color: "#f39c12",
     query: `[out:json][timeout:35];(
@@ -158,7 +159,7 @@ const POI_CONFIG: Record<POICategory, PoiConfig> = {
     );out center;`,
   },
   grocery: {
-    label: "Trgovine",
+    label: { sl: "Trgovine", en: "Grocery stores" },
     icon: "🛒",
     color: "#2ecc71",
     query: `[out:json][timeout:35];(
@@ -168,7 +169,7 @@ const POI_CONFIG: Record<POICategory, PoiConfig> = {
     );out center;`,
   },
   healthcare: {
-    label: "Zdravstvo",
+    label: { sl: "Zdravstvo", en: "Healthcare" },
     icon: "🏥",
     color: "#e91e63",
     query: `[out:json][timeout:35];(
@@ -181,7 +182,7 @@ const POI_CONFIG: Record<POICategory, PoiConfig> = {
     );out center;`,
   },
   pharmacy: {
-    label: "Lekarne",
+    label: { sl: "Lekarne", en: "Pharmacies" },
     icon: "💊",
     color: "#9b59b6",
     query: `[out:json][timeout:35];(
@@ -191,7 +192,7 @@ const POI_CONFIG: Record<POICategory, PoiConfig> = {
     );out center;`,
   },
   park: {
-    label: "Parki",
+    label: { sl: "Parki", en: "Parks" },
     icon: "🌳",
     color: "#27ae60",
     query: `[out:json][timeout:35];(
@@ -201,7 +202,7 @@ const POI_CONFIG: Record<POICategory, PoiConfig> = {
     );out center;`,
   },
   bus_stop: {
-    label: "Bus postaje",
+    label: { sl: "Bus postaje", en: "Bus stops" },
     icon: "🚌",
     color: "#16a085",
     query: `[out:json][timeout:35];(
@@ -211,7 +212,7 @@ const POI_CONFIG: Record<POICategory, PoiConfig> = {
     );out center;`,
   },
   rail_stop: {
-    label: "Železniške postaje",
+    label: { sl: "Železniške postaje", en: "Railway stations" },
     icon: "🚆",
     color: "#34495e",
     query: `[out:json][timeout:35];(
@@ -221,7 +222,7 @@ const POI_CONFIG: Record<POICategory, PoiConfig> = {
     );out center;`,
   },
   motorway_junction: {
-    label: "AC priključki",
+    label: { sl: "AC priključki", en: "Motorway junctions" },
     icon: "🛣️",
     color: "#7f8c8d",
     query: `[out:json][timeout:35];(
@@ -230,6 +231,21 @@ const POI_CONFIG: Record<POICategory, PoiConfig> = {
   },
 };
 
+const REP_POI_LABEL_EN: Record<RepresentativePoiCategory, string> = {
+  school: "School",
+  kindergarten: "Kindergarten",
+  grocery: "Grocery store",
+  healthcare: "Healthcare",
+  pharmacy: "Pharmacy",
+  park: "Park",
+  bus_stop: "Bus stop",
+  rail_stop: "Railway station",
+  motorway_junction: "Motorway junction",
+};
+
+function repPoiLabel(category: RepresentativePoiCategory, lang: Lang): string {
+  return lang === "en" ? REP_POI_LABEL_EN[category] : representativePoiMeta[category].label;
+}
 
 function getFeatureName(feature: GeoJsonFeature): string {
   return feature.properties?.SR_UIME ?? feature.properties?.NAME_LATN ?? feature.properties?.NUTS_NAME ?? feature.properties?.name ?? "Regija";
@@ -309,20 +325,22 @@ function haversineM(lat1: number, lon1: number, lat2: number, lon2: number): num
   return radiusM * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
 }
 
-function formatDistance(value: number | null | undefined): string {
-  if (value == null || !Number.isFinite(value)) return "Ni podatka";
+const noData = (lang: Lang) => tr(lang, "Ni podatka", "No data");
+
+function formatDistance(value: number | null | undefined, lang: Lang): string {
+  if (value == null || !Number.isFinite(value)) return noData(lang);
   if (value < 1000) return `${Math.round(value)} m`;
   return `${(value / 1000).toFixed(2)} km`;
 }
 
-function formatPercent(value: number | null | undefined): string {
-  if (value == null || !Number.isFinite(value)) return "Ni podatka";
+function formatPercent(value: number | null | undefined, lang: Lang): string {
+  if (value == null || !Number.isFinite(value)) return noData(lang);
   return `${(value * 100).toFixed(1)}%`;
 }
 
-function formatPricePerM2(value: number | null | undefined): string {
-  if (value == null || !Number.isFinite(value)) return "Ni podatka";
-  return `€${Math.round(value).toLocaleString("sl-SI")}`;
+function formatPricePerM2(value: number | null | undefined, lang: Lang): string {
+  if (value == null || !Number.isFinite(value)) return noData(lang);
+  return `€${Math.round(value).toLocaleString(localeFor(lang))}`;
 }
 
 type SampleConfidence = {
@@ -332,39 +350,51 @@ type SampleConfidence = {
   className: string;
 };
 
-function getSampleConfidence(sampleCount: number): SampleConfidence {
+function getSampleConfidence(sampleCount: number, lang: Lang): SampleConfidence {
   if (sampleCount < 5) {
     return {
-      label: "Nizka kakovost vzorca",
-      shortLabel: "Nizka",
-      description: "1–4 transakcije. Rezultat uporabljaj kot orientacijo, ne kot trden zaključek.",
+      label: tr(lang, "Nizka kakovost vzorca", "Low sample quality"),
+      shortLabel: tr(lang, "Nizka", "Low"),
+      description: tr(
+        lang,
+        "1–4 transakcije. Rezultat uporabljaj kot orientacijo, ne kot trden zaključek.",
+        "1–4 transactions. Use the result as a rough guide, not a firm conclusion.",
+      ),
       className: "border-amber-300 bg-amber-50 text-amber-900",
     };
   }
 
   if (sampleCount < 15) {
     return {
-      label: "Srednja kakovost vzorca",
-      shortLabel: "Srednja",
-      description: "5–14 transakcij. Primerjava je uporabna, vendar jo beri previdno.",
+      label: tr(lang, "Srednja kakovost vzorca", "Medium sample quality"),
+      shortLabel: tr(lang, "Srednja", "Medium"),
+      description: tr(
+        lang,
+        "5–14 transakcij. Primerjava je uporabna, vendar jo beri previdno.",
+        "5–14 transactions. The comparison is useful, but read it with care.",
+      ),
       className: "border-sky-300 bg-sky-50 text-sky-900",
     };
   }
 
   return {
-    label: "Višja kakovost vzorca",
-    shortLabel: "Višja",
-    description: "15 ali več transakcij. Vzorec je primernejši za primerjavo med občinami.",
+    label: tr(lang, "Višja kakovost vzorca", "Higher sample quality"),
+    shortLabel: tr(lang, "Višja", "Higher"),
+    description: tr(
+      lang,
+      "15 ali več transakcij. Vzorec je primernejši za primerjavo med občinami.",
+      "15 or more transactions. The sample is better suited for comparing municipalities.",
+    ),
     className: "border-emerald-300 bg-emerald-50 text-emerald-900",
   };
 }
 
-function getDistanceQualityLabel(value: number | null | undefined): string {
-  if (value == null || !Number.isFinite(value)) return "Ni podatka";
-  if (value <= 500) return "Zelo blizu";
-  if (value <= 1000) return "Blizu";
-  if (value <= 2500) return "Srednje";
-  return "Daleč";
+function getDistanceQualityLabel(value: number | null | undefined, lang: Lang): string {
+  if (value == null || !Number.isFinite(value)) return noData(lang);
+  if (value <= 500) return tr(lang, "Zelo blizu", "Very close");
+  if (value <= 1000) return tr(lang, "Blizu", "Close");
+  if (value <= 2500) return tr(lang, "Srednje", "Moderate");
+  return tr(lang, "Daleč", "Far");
 }
 
 function getDistanceQualityClass(value: number | null | undefined): string {
@@ -390,7 +420,7 @@ function elementToLoadedPoi(el: OverpassElement, category: POICategory): LoadedP
   if (lat == null || lon == null || !Number.isFinite(lat) || !Number.isFinite(lon)) return null;
 
   const tags = (el.tags ?? {}) as Record<string, string>;
-  const name = tags.name || tags["name:sl"] || tags.operator || POI_CONFIG[category].label;
+  const name = tags.name || tags["name:sl"] || tags.operator || POI_CONFIG[category].label.sl;
 
   return {
     id: `${el.type ?? "node"}-${el.id}`,
@@ -447,6 +477,9 @@ function getProbeIcon(): L.DivIcon {
 }
 
 const SloveniaMap = () => {
+  const { lang, t, locale } = useLanguage();
+  const langRef = useRef<Lang>(lang);
+  langRef.current = lang;
   const [activeLayer, setActiveLayer] = useState<LayerType>("prices");
   const [selectedMunicipality, setSelectedMunicipality] = useState<string | null>(null);
   const [regionsGeoJson, setRegionsGeoJson] = useState<GeoJsonFeatureCollection | null>(null);
@@ -511,7 +544,9 @@ const SloveniaMap = () => {
       })
       .catch((error) => {
         console.error(error);
-        if (!cancelled) setRegionsError("Statističnih regij Slovenije ni bilo mogoče naložiti.");
+        if (!cancelled) setRegionsError(
+            tr(langRef.current, "Statističnih regij Slovenije ni bilo mogoče naložiti.", "The statistical regions of Slovenia could not be loaded."),
+          );
       });
 
     return () => {
@@ -754,10 +789,10 @@ const SloveniaMap = () => {
 
     let affordabilityStatus: string | null = null;
     if (d.affordabilityRatio != null) {
-      if (d.affordabilityRatio <= 1.0) affordabilityStatus = "Zelo dostopna";
-      else if (d.affordabilityRatio <= 1.3) affordabilityStatus = "Nadpovprečno dostopna";
-      else if (d.affordabilityRatio >= 2.0) affordabilityStatus = "Slabo dostopna";
-      else affordabilityStatus = "Srednja dostopnost";
+      if (d.affordabilityRatio <= 1.0) affordabilityStatus = tr(lang, "Zelo dostopna", "Very affordable");
+      else if (d.affordabilityRatio <= 1.3) affordabilityStatus = tr(lang, "Nadpovprečno dostopna", "Above-average affordability");
+      else if (d.affordabilityRatio >= 2.0) affordabilityStatus = tr(lang, "Slabo dostopna", "Poor affordability");
+      else affordabilityStatus = tr(lang, "Srednja dostopnost", "Medium affordability");
     }
 
     return {
@@ -768,7 +803,7 @@ const SloveniaMap = () => {
       salaryDeltaPct,
       isSingle: d.sampleCount === 1,
       lowSample: d.sampleCount < 5,
-      sampleConfidence: getSampleConfidence(d.sampleCount),
+      sampleConfidence: getSampleConfidence(d.sampleCount, lang),
       affordabilityStatus,
     };
   }, [
@@ -778,6 +813,7 @@ const SloveniaMap = () => {
     affordabilityRankMap,
     nationalAvgPrice,
     nationalAvgNetSalary,
+    lang,
   ]);
 
   const selectedRepresentativePois = useMemo(() => {
@@ -837,7 +873,7 @@ const SloveniaMap = () => {
       }).bindPopup(
         `<div style="font-size:13px;line-height:1.45;">
           <strong>${escapeHtml(poi.name)}</strong><br/>
-          <span style="color:${cfg.color};">${cfg.icon} ${escapeHtml(cfg.label)}</span>
+          <span style="color:${cfg.color};">${cfg.icon} ${escapeHtml(cfg.label[langRef.current])}</span>
         </div>`,
       );
 
@@ -920,7 +956,13 @@ const SloveniaMap = () => {
         setActivePoiCategories((prev) => new Set(prev).add(category));
       } catch (error) {
         console.error(error);
-        setPoiError(`POI podatkov za kategorijo "${POI_CONFIG[category].label}" ni bilo mogoče naložiti.`);
+        setPoiError(
+          tr(
+            langRef.current,
+            `POI podatkov za kategorijo "${POI_CONFIG[category].label.sl}" ni bilo mogoče naložiti.`,
+            `POI data for the category "${POI_CONFIG[category].label.en}" could not be loaded.`,
+          ),
+        );
       } finally {
         setLoadingPoiCategories((prev) => {
           const next = new Set(prev);
@@ -1133,7 +1175,7 @@ useEffect(() => {
           pathElement = element;
           element.setAttribute("tabindex", "0");
           element.setAttribute("role", "button");
-          element.setAttribute("aria-label", `Izberi statistično regijo ${name}`);
+          element.setAttribute("aria-label", tr(lang, `Izberi statistično regijo ${name}`, `Select statistical region ${name}`));
           element.setAttribute("aria-pressed", "false");
           element.addEventListener("keydown", handleKeyDown);
         });
@@ -1150,7 +1192,7 @@ useEffect(() => {
     geoJsonLayer.addTo(map);
     geoJsonLayer.bringToBack();
     regionsLayerRef.current = geoJsonLayer;
-  }, [regionsGeoJson]);
+  }, [regionsGeoJson, lang]);
 
   useEffect(() => {
     const regionsLayer = regionsLayerRef.current;
@@ -1169,7 +1211,7 @@ useEffect(() => {
       });
       pathLayer.getElement()?.setAttribute("aria-pressed", String(isSelected));
     });
-  }, [regionsGeoJson, selectedRegionId]);
+  }, [regionsGeoJson, selectedRegionId, lang]);
 
   useEffect(() => {
     const layer = markersLayerRef.current;
@@ -1219,19 +1261,23 @@ useEffect(() => {
           className: "",
         }),
         bubblingMouseEvents: false,
-        title: `${d.displayMunicipality}: ${formatPricePerM2(d.avgPricePerM2)} na m², ${d.sampleCount} transakcij`,
+        title: tr(
+          lang,
+          `${d.displayMunicipality}: ${formatPricePerM2(d.avgPricePerM2, lang)} na m², ${d.sampleCount} transakcij`,
+          `${d.displayMunicipality}: ${formatPricePerM2(d.avgPricePerM2, lang)} per m², ${d.sampleCount} transactions`,
+        ),
       });
 
       marker.bindPopup(`
         <div style="font-size:14px;line-height:1.5;min-width:220px;">
           <div style="font-weight:700;font-size:16px;margin-bottom:6px;">${escapeHtml(d.displayMunicipality)}</div>
-          <div><strong>Leto:</strong> ${d.saleYear}</div>
-          <div><strong>Povpr. cena/m²:</strong> ${d.avgPricePerM2 != null ? `€${Math.round(d.avgPricePerM2).toLocaleString("sl-SI")}` : "Ni podatka"}</div>
-          <div><strong>Mediana cena/m²:</strong> ${d.medianPricePerM2 != null ? `€${Math.round(d.medianPricePerM2).toLocaleString("sl-SI")}` : "Ni podatka"}</div>
-          <div><strong>Št. transakcij:</strong> ${d.sampleCount}</div>
-          <div><strong>Mediana trgovina:</strong> ${formatDistance(d.medianGroceryM)}</div>
-          <div><strong>Mediana šola:</strong> ${formatDistance(d.medianSchoolM)}</div>
-          <div><strong>Mediana lekarna:</strong> ${formatDistance(d.medianPharmacyM)}</div>
+          <div><strong>${tr(lang, "Leto", "Year")}:</strong> ${d.saleYear}</div>
+          <div><strong>${tr(lang, "Povpr. cena/m²", "Avg. price/m²")}:</strong> ${formatPricePerM2(d.avgPricePerM2, lang)}</div>
+          <div><strong>${tr(lang, "Mediana cena/m²", "Median price/m²")}:</strong> ${formatPricePerM2(d.medianPricePerM2, lang)}</div>
+          <div><strong>${tr(lang, "Št. transakcij", "Transactions")}:</strong> ${d.sampleCount}</div>
+          <div><strong>${tr(lang, "Mediana trgovina", "Median grocery")}:</strong> ${formatDistance(d.medianGroceryM, lang)}</div>
+          <div><strong>${tr(lang, "Mediana šola", "Median school")}:</strong> ${formatDistance(d.medianSchoolM, lang)}</div>
+          <div><strong>${tr(lang, "Mediana lekarna", "Median pharmacy")}:</strong> ${formatDistance(d.medianPharmacyM, lang)}</div>
         </div>
       `);
 
@@ -1247,7 +1293,7 @@ useEffect(() => {
 
       marker.addTo(layer);
     });
-  }, [activeLayer, currentZoom, hasAffordabilityData, maxPrice, minPrice, selectedMunicipality, visibleData]);
+  }, [activeLayer, currentZoom, hasAffordabilityData, maxPrice, minPrice, selectedMunicipality, visibleData, lang]);
 
   useEffect(() => {
     const map = mapRef.current;
@@ -1280,9 +1326,9 @@ useEffect(() => {
           .bindPopup(`
             <div style="font-size:13px;line-height:1.5;">
               <div style="font-weight:700;">${escapeHtml(tx.municipality)}</div>
-              <div>Cena/m²: ${tx.pricePerM2 != null ? `€${Math.round(tx.pricePerM2).toLocaleString("sl-SI")}` : "Ni podatka"}</div>
-              <div>Površina: ${tx.areaM2 != null ? `${tx.areaM2} m²` : "Ni podatka"}</div>
-              <div>Leto: ${tx.saleYear ?? "Ni podatka"}</div>
+              <div>${tr(lang, "Cena/m²", "Price/m²")}: ${formatPricePerM2(tx.pricePerM2, lang)}</div>
+              <div>${tr(lang, "Površina", "Area")}: ${tx.areaM2 != null ? `${tx.areaM2} m²` : noData(lang)}</div>
+              <div>${tr(lang, "Leto", "Year")}: ${tx.saleYear ?? noData(lang)}</div>
             </div>
           `)
           .on("click", (event: L.LeafletMouseEvent) => {
@@ -1320,7 +1366,7 @@ useEffect(() => {
       map.off("zoomend moveend", updateTransactions);
       layer.clearLayers();
     };
-  }, [displayedTransactions, minPrice, maxPrice, comparableMunicipalities, regionsGeoJson]);
+  }, [displayedTransactions, minPrice, maxPrice, comparableMunicipalities, regionsGeoJson, lang]);
 
   useEffect(() => {
     const layer = representativeLayerRef.current;
@@ -1342,7 +1388,7 @@ useEffect(() => {
         .map((row) => {
           const meta = representativePoiMeta[row.category as RepresentativePoiCategory];
           return meta
-            ? `${meta.icon} ${escapeHtml(meta.label)}: ${formatDistance(row.repTxNearestDistanceM)}`
+            ? `${meta.icon} ${escapeHtml(repPoiLabel(row.category as RepresentativePoiCategory, lang))}: ${formatDistance(row.repTxNearestDistanceM, lang)}`
             : null;
         })
         .filter((summary): summary is string => summary !== null)
@@ -1358,9 +1404,9 @@ useEffect(() => {
       })
         .bindPopup(
           `<div style="font-size:13px;line-height:1.45;min-width:210px;">
-            <strong>Reprezentativna transakcijska točka</strong><br/>
-            Občina: ${escapeHtml(transaction.municipality)}<br/>
-            Cena/m²: <strong>${formatPricePerM2(transaction.repTxPricePerM2)}</strong><br/>
+            <strong>${tr(lang, "Reprezentativna transakcijska točka", "Representative transaction point")}</strong><br/>
+            ${tr(lang, "Občina", "Municipality")}: ${escapeHtml(transaction.municipality)}<br/>
+            ${tr(lang, "Cena/m²", "Price/m²")}: <strong>${formatPricePerM2(transaction.repTxPricePerM2, lang)}</strong><br/>
             ${categorySummary}
           </div>`,
         )
@@ -1374,19 +1420,19 @@ useEffect(() => {
       L.marker([poi.poiLat as number, poi.poiLon as number], {
         icon: getPoiIcon(poi.category as POICategory),
         bubblingMouseEvents: false,
-        title: `${meta.label}: ${poi.poiName}`,
+        title: `${repPoiLabel(poi.category as RepresentativePoiCategory, lang)}: ${poi.poiName}`,
       })
         .bindPopup(
           `<div style="font-size:13px;line-height:1.45;">
             <strong>${escapeHtml(poi.poiName)}</strong><br/>
-            <span style="color:${meta.color};">${meta.icon} ${escapeHtml(meta.label)}</span>
+            <span style="color:${meta.color};">${meta.icon} ${escapeHtml(repPoiLabel(poi.category as RepresentativePoiCategory, lang))}</span>
           </div>`,
         )
         .addTo(layer);
 
      
     });
-  }, [mapRepresentativePois, selectedMunicipality]);
+  }, [mapRepresentativePois, selectedMunicipality, lang]);
 
   useEffect(() => {
     const layer = nearestLayerRef.current;
@@ -1424,7 +1470,7 @@ useEffect(() => {
     })
       .bindPopup(
         `<div style="font-size:13px;line-height:1.45;">
-          <strong>Izbrana točka</strong><br/>
+          <strong>${tr(lang, "Izbrana točka", "Selected point")}</strong><br/>
           ${clickProbe.lat.toFixed(5)}, ${clickProbe.lon.toFixed(5)}
         </div>`,
       )
@@ -1446,9 +1492,9 @@ useEffect(() => {
       )
         .bindPopup(
           `<div style="font-size:13px;line-height:1.45;">
-            <strong>${cfg.icon} ${escapeHtml(cfg.label)}</strong><br/>
+            <strong>${cfg.icon} ${escapeHtml(cfg.label[lang])}</strong><br/>
             ${escapeHtml(poi.name)}<br/>
-            Razdalja: <strong>${formatDistance(poi.distanceM)}</strong>
+            ${tr(lang, "Razdalja", "Distance")}: <strong>${formatDistance(poi.distanceM, lang)}</strong>
           </div>`,
         )
         .addTo(layer);
@@ -1460,13 +1506,13 @@ useEffect(() => {
         .bindPopup(
           `<div style="font-size:13px;line-height:1.45;">
             <strong>${escapeHtml(poi.name)}</strong><br/>
-            <span style="color:${cfg.color};">${cfg.icon} ${escapeHtml(cfg.label)}</span><br/>
-            Najbližji od kliknjene točke: <strong>${formatDistance(poi.distanceM)}</strong>
+            <span style="color:${cfg.color};">${cfg.icon} ${escapeHtml(cfg.label[lang])}</span><br/>
+            ${tr(lang, "Najbližji od kliknjene točke", "Nearest to the clicked point")}: <strong>${formatDistance(poi.distanceM, lang)}</strong>
           </div>`,
         )
         .addTo(layer);
     });
-  }, [activePoiCategories, clickProbe]);
+  }, [activePoiCategories, clickProbe, lang]);
 
   useEffect(() => {
     DEFAULT_POI_CATEGORIES.forEach((category) => {
@@ -1478,7 +1524,9 @@ useEffect(() => {
           drawFullPoiLayer(category, pois);
         } catch (error) {
           console.error(error);
-          setPoiError("Privzetih POI kategorij ni bilo mogoče naložiti iz Overpass API-ja.");
+          setPoiError(
+            tr(langRef.current, "Privzetih POI kategorij ni bilo mogoče naložiti iz Overpass API-ja.", "The default POI categories could not be loaded from the Overpass API."),
+          );
         } finally {
           setLoadingPoiCategories((prev) => {
             const next = new Set(prev);
@@ -1491,6 +1539,14 @@ useEffect(() => {
     // Run once after map/helper refs exist. The defaults are already active in state.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [drawFullPoiLayer, loadPoisForCategory]);
+
+  // Re-render popups of already drawn POI layers when the language changes.
+  useEffect(() => {
+    (Object.keys(fullPoiLayersRef.current) as POICategory[]).forEach((category) => {
+      const pois = poiCacheRef.current[category];
+      if (pois) drawFullPoiLayer(category, pois);
+    });
+  }, [lang, drawFullPoiLayer]);
 
   const searchAddress = useCallback(async (query: string) => {
     searchAbortRef.current?.abort();
@@ -1507,13 +1563,14 @@ useEffect(() => {
     const controller = new AbortController();
     searchAbortRef.current = controller;
     setSearchLoading(true);
-    setSearchFeedback({ kind: "status", message: "Iskanje naslova poteka …" });
+    const searchLang = langRef.current;
+    setSearchFeedback({ kind: "status", message: tr(searchLang, "Iskanje naslova poteka …", "Searching for address …") });
 
     try {
       const response = await fetch(
         `https://nominatim.openstreetmap.org/search?q=${encodeURIComponent(trimmedQuery)}&countrycodes=si&format=json&limit=5`,
         {
-          headers: { "Accept-Language": "sl", "User-Agent": "dashboard-insights-slovenia/1.0" },
+          headers: { "Accept-Language": searchLang, "User-Agent": "dashboard-insights-slovenia/1.0" },
           signal: controller.signal,
         },
       );
@@ -1529,10 +1586,10 @@ useEffect(() => {
           kind: "status",
           message:
             data.length === 0
-              ? `Za »${trimmedQuery}« ni zadetkov.`
+              ? tr(searchLang, `Za »${trimmedQuery}« ni zadetkov.`, `No results for “${trimmedQuery}”.`)
               : data.length === 1
-                ? "Najden je 1 zadetek."
-                : `Najdenih je ${data.length} zadetkov.`,
+                ? tr(searchLang, "Najden je 1 zadetek.", "1 result found.")
+                : tr(searchLang, `Najdenih je ${data.length} zadetkov.`, `${data.length} results found.`),
         });
       }
     } catch (error) {
@@ -1540,7 +1597,11 @@ useEffect(() => {
         setSearchResults([]);
         setSearchFeedback({
           kind: "error",
-          message: "Iskanje naslova trenutno ni uspelo. Preverite povezavo in poskusite znova.",
+          message: tr(
+            searchLang,
+            "Iskanje naslova trenutno ni uspelo. Preverite povezavo in poskusite znova.",
+            "Address search failed. Check your connection and try again.",
+          ),
         });
       }
     } finally {
@@ -1571,20 +1632,20 @@ useEffect(() => {
       <section className="overflow-visible rounded-2xl border bg-card shadow-sm">
         <div className="grid gap-5 border-b p-4 sm:p-5 lg:grid-cols-[minmax(220px,0.7fr)_minmax(360px,1.3fr)] lg:items-end">
           <div>
-            <p className="text-xs font-semibold uppercase tracking-[0.16em] text-primary">Raziskovalnik lokacij</p>
-            <h2 className="mt-1 text-xl font-semibold tracking-tight">Poiščite naslov ali izberite območje</h2>
+            <p className="text-xs font-semibold uppercase tracking-[0.16em] text-primary">{t("Raziskovalnik lokacij", "Location explorer")}</p>
+            <h2 className="mt-1 text-xl font-semibold tracking-tight">{t("Poiščite naslov ali izberite območje", "Search for an address or select an area")}</h2>
             <p className="mt-1 text-sm text-muted-foreground">
-              Približajte zemljevid za posamezne transakcije, kliknite občino za podrobnosti.
+              {t("Približajte zemljevid za posamezne transakcije, kliknite občino za podrobnosti.", "Zoom in for individual transactions, click a municipality for details.")}
             </p>
           </div>
 
           <div className="relative">
-            <label htmlFor="map-address-search" className="sr-only">Naslov ali ulica v Sloveniji</label>
+            <label htmlFor="map-address-search" className="sr-only">{t("Naslov ali ulica v Sloveniji", "Address or street in Slovenia")}</label>
             <div className="flex gap-2">
               <input
                 id="map-address-search"
                 type="search"
-                placeholder="Naslov ali ulica v Sloveniji"
+                placeholder={t("Naslov ali ulica v Sloveniji", "Address or street in Slovenia")}
                 value={searchQuery}
                 onChange={(event) => {
                   searchAbortRef.current?.abort();
@@ -1606,7 +1667,7 @@ useEffect(() => {
                 disabled={searchLoading || !searchQuery.trim()}
                 className="min-h-11 rounded-xl bg-primary px-4 text-sm font-semibold text-primary-foreground transition hover:bg-primary/90 disabled:cursor-not-allowed disabled:opacity-50"
               >
-                {searchLoading ? "Iščem …" : "Poišči"}
+                {searchLoading ? t("Iščem …", "Searching …") : t("Poišči", "Search")}
               </button>
             </div>
 
@@ -1653,11 +1714,11 @@ useEffect(() => {
           <div className="flex flex-col justify-between gap-4 xl:flex-row xl:items-center">
             <fieldset>
               <legend className="mb-2 text-xs font-semibold uppercase tracking-[0.12em] text-muted-foreground">
-                Prikaz občin
+                {t("Prikaz občin", "Municipality view")}
               </legend>
               <div className="flex flex-wrap gap-2">
                 {([
-                  ["prices", "Cena na m²", false],
+                  ["prices", t("Cena na m²", "Price per m²"), false],
                 ] as [LayerType, string, boolean][]).map(([key, label, disabled]) => (
                   <button
                     key={key}
@@ -1677,70 +1738,70 @@ useEffect(() => {
               </div>
             </fieldset>
 
-            <div className="flex flex-wrap items-center gap-x-5 gap-y-2 text-xs text-muted-foreground" aria-label="Legenda zemljevida">
+            <div className="flex flex-wrap items-center gap-x-5 gap-y-2 text-xs text-muted-foreground" aria-label={t("Legenda zemljevida", "Map legend")}>
               <div className="flex items-center gap-2">
-                <span>€{Math.round(minPrice).toLocaleString("sl-SI")}</span>
+                <span>€{Math.round(minPrice).toLocaleString(locale)}</span>
                 <div
                   className="h-2.5 w-28 rounded-full"
                   style={{ background: "linear-gradient(to right, hsl(172 45% 38%), hsl(172 45% 20%))" }}
                 />
-                <span>€{Math.round(maxPrice).toLocaleString("sl-SI")}</span>
-                <span className="font-medium text-foreground">cena/m²</span>
+                <span>€{Math.round(maxPrice).toLocaleString(locale)}</span>
+                <span className="font-medium text-foreground">{t("cena/m²", "price/m²")}</span>
               </div>
 
               <div className="flex items-center gap-2">
                 <div className="h-3 w-3 rounded-full border-2 border-dashed border-stone-500 bg-stone-400/50" />
-                <span>le 1 transakcija</span>
+                <span>{t("le 1 transakcija", "only 1 transaction")}</span>
               </div>
             </div>
           </div>
 
           <details className="group rounded-xl border bg-muted/20">
             <summary className="flex min-h-11 cursor-pointer list-none items-center justify-between gap-3 px-4 text-sm font-semibold marker:content-none">
-              <span>Filtri transakcij in bližnje storitve</span>
+              <span>{t("Filtri transakcij in bližnje storitve", "Transaction filters and nearby services")}</span>
               <span aria-hidden="true" className="text-lg text-muted-foreground transition group-open:rotate-45">+</span>
             </summary>
 
             <div className="grid gap-5 border-t p-4 lg:grid-cols-2">
               <div>
-                <p className="mb-3 text-sm font-semibold">Filtri transakcijskih točk</p>
+                <p className="mb-3 text-sm font-semibold">{t("Filtri transakcijskih točk", "Transaction point filters")}</p>
                 <div className="grid gap-3 sm:grid-cols-2">
                   <div className="flex flex-col gap-1.5">
-                    <label htmlFor="map-property-type" className="text-xs font-medium text-muted-foreground">Tip nepremičnine</label>
+                    <label htmlFor="map-property-type" className="text-xs font-medium text-muted-foreground">{t("Tip nepremičnine", "Property type")}</label>
                     <select
                       id="map-property-type"
                       value={filterType}
                       onChange={(e) => setFilterType(e.target.value)}
                       className="min-h-10 rounded-lg border bg-background px-3 text-sm"
                     >
-                      <option value="all">Vsi tipi</option>
-                      <option value="stanovanje">Stanovanje</option>
-                      <option value="hisa">Hiša</option>
-                      <option value="garaza">Garaža</option>
-                      <option value="poslovni">Poslovni prostor</option>
-                      <option value="klet_shramba">Klet ali shramba</option>
-                      <option value="drugo">Drugo</option>
+                      <option value="all">{t("Vsi tipi", "All types")}</option>
+                      <option value="stanovanje">{t("Stanovanje", "Apartment")}</option>
+                      <option value="hisa">{t("Hiša", "House")}</option>
+                      <option value="garaza">{t("Garaža", "Garage")}</option>
+                      <option value="poslovni">{t("Poslovni prostor", "Commercial space")}</option>
+                      <option value="klet_shramba">{t("Klet ali shramba", "Cellar or storage")}</option>
+                      <option value="drugo">{t("Drugo", "Other")}</option>
                     </select>
                   </div>
 
                   <div className="flex flex-col gap-1.5">
-                    <span className="text-xs font-medium text-muted-foreground">Leto prodaje</span>
+                    <span className="text-xs font-medium text-muted-foreground">{t("Leto prodaje", "Year of sale")}</span>
                     <div className="flex items-center gap-2">
-                      <label htmlFor="map-year-min" className="sr-only">Od leta</label>
+                      <label htmlFor="map-year-min" className="sr-only">{t("Od leta", "From year")}</label>
                       <input id="map-year-min" type="number" value={filterYearMin} onChange={(e) => setFilterYearMin(Number(e.target.value))} className="min-h-10 w-full min-w-0 rounded-lg border bg-background px-3 text-sm" min={2020} max={2025} />
                       <span aria-hidden="true" className="text-muted-foreground">–</span>
-                      <label htmlFor="map-year-max" className="sr-only">Do leta</label>
+                      <label htmlFor="map-year-max" className="sr-only">{t("Do leta", "To year")}</label>
                       <input id="map-year-max" type="number" value={filterYearMax} onChange={(e) => setFilterYearMax(Number(e.target.value))} className="min-h-10 w-full min-w-0 rounded-lg border bg-background px-3 text-sm" min={2020} max={2025} />
                     </div>
                   </div>
 
                   <div className="flex flex-col gap-1.5 sm:col-span-2">
-                    <span className="text-xs font-medium text-muted-foreground">Cena na m²</span>
+                    <span className="text-xs font-medium text-muted-foreground">{t("Cena na m²", "Price per m²")}</span>
                     <div className="flex items-center gap-2">
-                      <label htmlFor="map-price-min" className="sr-only">Najnižja cena na m²</label>
+                      <label htmlFor="map-price-min" className="sr-only">{t("Najnižja cena na m²", "Minimum price per m²")}</label>
                       <input id="map-price-min" type="number" value={filterPriceMin} onChange={(e) => setFilterPriceMin(Number(e.target.value))} className="min-h-10 w-full min-w-0 rounded-lg border bg-background px-3 text-sm" />
                       <span aria-hidden="true" className="text-muted-foreground">–</span>
-                      <label htmlFor="map-price-max" className="sr-only">Najvišja cena na m²</label>
+                      <label htmlFor="map-price-max" className="sr-only">{t("Najvišja cena na m²", "Maximum price per m²")}</label>
                       <input id="map-price-max" type="number" value={filterPriceMax} onChange={(e) => setFilterPriceMax(Number(e.target.value))} className="min-h-10 w-full min-w-0 rounded-lg border bg-background px-3 text-sm" />
                       <span className="text-xs text-muted-foreground">€</span>
                     </div>
@@ -1749,7 +1810,7 @@ useEffect(() => {
 
                 <div className="mt-3 flex flex-wrap items-center justify-between gap-3">
                   <p className="max-w-md text-xs text-muted-foreground">
-                    Filtri veljajo za transakcijske točke pri večji povečavi, ne za občinske agregate. Podatek o številu sob v viru trenutno manjka.
+                    {t("Filtri veljajo za transakcijske točke pri večji povečavi, ne za občinske agregate. Podatek o številu sob v viru trenutno manjka.", "Filters apply to transaction points at higher zoom, not to municipal aggregates. The number of rooms is currently missing from the source.")}
                   </p>
                   <button
                     type="button"
@@ -1763,15 +1824,15 @@ useEffect(() => {
                     }}
                     className="min-h-10 rounded-lg border bg-background px-3 text-sm font-medium hover:bg-muted"
                   >
-                    Ponastavi filtre
+                    {t("Ponastavi filtre", "Reset filters")}
                   </button>
                 </div>
               </div>
 
               <fieldset>
-                <legend className="mb-1 text-sm font-semibold">Točke interesa</legend>
+                <legend className="mb-1 text-sm font-semibold">{t("Točke interesa", "Points of interest")}</legend>
                 <p className="mb-3 text-xs text-muted-foreground">
-                  Izberite storitve, ki jih želite prikazati in vključiti v iskanje najbližje lokacije.
+                  {t("Izberite storitve, ki jih želite prikazati in vključiti v iskanje najbližje lokacije.", "Choose the services to display and include in the nearest-location search.")}
                 </p>
                 <div className="flex flex-wrap gap-2">
                   {poiEntries.map(([key, cfg]) => {
@@ -1792,7 +1853,7 @@ useEffect(() => {
                             : "border-border bg-background text-foreground hover:border-primary/40 hover:bg-muted"
                         } ${isLoading ? "cursor-wait opacity-50" : ""}`}
                       >
-                        {cfg.icon} {cfg.label}
+                        {cfg.icon} {cfg.label[lang]}
                         {isLoading ? " …" : isActive && count != null ? ` (${count})` : ""}
                       </button>
                     );
@@ -1803,9 +1864,10 @@ useEffect(() => {
           </details>
 
           <div className="rounded-xl border border-sky-200 bg-sky-50 px-4 py-3 text-sm leading-6 text-sky-950">
-            Občinski krogi, barvna lestvica, povprečje in rang so izračunani samo za leto {mapComparisonYear} (
-            {comparableMunicipalities.length} občin). Starejših občinskih agregatov ne mešamo v isto primerjavo;
-            transakcijske točke imajo ločen letni filter. Povprečje cene je tehtano s številom transakcij.
+            {t(
+              `Občinski krogi, barvna lestvica, povprečje in rang so izračunani samo za leto ${mapComparisonYear} (${comparableMunicipalities.length} občin). Starejših občinskih agregatov ne mešamo v isto primerjavo; transakcijske točke imajo ločen letni filter. Povprečje cene je tehtano s številom transakcij.`,
+              `Municipality circles, the colour scale, average and rank are calculated only for ${mapComparisonYear} (${comparableMunicipalities.length} municipalities). Older municipal aggregates are not mixed into the same comparison; transaction points have a separate year filter. The average price is weighted by the number of transactions.`,
+            )}
           </div>
 
           {regionsError && <div role="alert" className="rounded-xl border border-red-300 bg-red-50 px-4 py-3 text-sm text-red-950">{regionsError}</div>}
@@ -1817,22 +1879,22 @@ useEffect(() => {
         <div
           ref={containerRef}
           role="region"
-          aria-label="Interaktivni zemljevid nepremičninskih podatkov Slovenije"
+          aria-label={t("Interaktivni zemljevid nepremičninskih podatkov Slovenije", "Interactive map of Slovenian real estate data")}
           className="h-[58dvh] min-h-[440px] w-full overflow-hidden rounded-2xl border bg-muted shadow-sm lg:h-[680px]"
         />
 
         <Card className="h-fit rounded-2xl shadow-none xl:sticky xl:top-24">
           <CardHeader className="border-b">
-            <CardTitle className="text-xl">Podrobnosti lokacije</CardTitle>
+            <CardTitle className="text-xl">{t("Podrobnosti lokacije", "Location details")}</CardTitle>
             <CardDescription>
-              Izberite statistično regijo, občino ali poljubno točko na zemljevidu.
+              {t("Izberite statistično regijo, občino ali poljubno točko na zemljevidu.", "Select a statistical region, a municipality or any point on the map.")}
             </CardDescription>
           </CardHeader>
 
           <CardContent>
             <div className="space-y-4">
               <div className="rounded-lg border bg-muted/20 p-3 text-sm">
-                <div className="mb-2 font-medium">Izbrana regija</div>
+                <div className="mb-2 font-medium">{t("Izbrana regija", "Selected region")}</div>
                 {selectedRegionName ? (
                   <div className="space-y-2">
                     <div>
@@ -1840,9 +1902,10 @@ useEffect(() => {
                       <div className="text-xs text-muted-foreground">{selectedRegionId}</div>
                     </div>
                     <div className="text-muted-foreground">
-                      Na zemljevidu je prikazanih {selectedRegionRepresentativeTransactionCount} unikatnih
-                      reprezentativnih transakcijskih točk in {selectedRegionRepresentativePois.length} kategorijskih
-                      povezav za aktivne POI kategorije.
+                      {t(
+                        `Na zemljevidu je prikazanih ${selectedRegionRepresentativeTransactionCount} unikatnih reprezentativnih transakcijskih točk in ${selectedRegionRepresentativePois.length} kategorijskih povezav za aktivne POI kategorije.`,
+                        `The map shows ${selectedRegionRepresentativeTransactionCount} unique representative transaction points and ${selectedRegionRepresentativePois.length} category links for the active POI categories.`,
+                      )}
                     </div>
                     <button
                       onClick={() => {
@@ -1853,27 +1916,29 @@ useEffect(() => {
                       }}
                       className="rounded-md border bg-card px-2 py-1 text-xs hover:bg-muted"
                     >
-                      Počisti regijo
+                      {t("Počisti regijo", "Clear region")}
                     </button>
                   </div>
                 ) : (
-                  <div className="text-muted-foreground">Kliknite modro regijo na zemljevidu.</div>
+                  <div className="text-muted-foreground">{t("Kliknite modro regijo na zemljevidu.", "Click a blue region on the map.")}</div>
                 )}
               </div>
 
               <div className="rounded-lg border bg-muted/20 p-3 text-sm">
-                <div className="mb-2 font-medium">Najbližje storitve</div>
+                <div className="mb-2 font-medium">{t("Najbližje storitve", "Nearest services")}</div>
                 <div className="mb-3 text-muted-foreground">
-                  Kliknite poljubno točko na zemljevidu. Za aktivne kategorije bodo prikazane najbližje storitve in povezave.
+                  {t("Kliknite poljubno točko na zemljevidu. Za aktivne kategorije bodo prikazane najbližje storitve in povezave.", "Click any point on the map. The nearest services and links will be shown for the active categories.")}
                 </div>
 
                 <div className="flex items-center justify-between gap-3">
                   <div className="text-xs text-muted-foreground">
-                    {clickProbe ? `Izbrana točka: ${clickProbe.lat.toFixed(5)}, ${clickProbe.lon.toFixed(5)}` : "Ni izbrane točke."}
+                    {clickProbe
+                      ? `${t("Izbrana točka", "Selected point")}: ${clickProbe.lat.toFixed(5)}, ${clickProbe.lon.toFixed(5)}`
+                      : t("Ni izbrane točke.", "No point selected.")}
                   </div>
                   {clickProbe && (
                     <button onClick={clearClickProbe} className="rounded-md border bg-card px-2 py-1 text-xs hover:bg-muted">
-                      Počisti
+                      {t("Počisti", "Clear")}
                     </button>
                   )}
                 </div>
@@ -1882,7 +1947,7 @@ useEffect(() => {
                   <div className="mt-3 space-y-2">
                     {nearestResults.length === 0 ? (
                       <div className="rounded-md border border-amber-300 bg-amber-50 p-2 text-amber-900">
-                        Za aktivne kategorije še ni naloženih POI podatkov. Počakaj, da se kategorije naložijo, ali vklopi dodatno kategorijo.
+                        {t("Za aktivne kategorije še ni naloženih POI podatkov. Počakaj, da se kategorije naložijo, ali vklopi dodatno kategorijo.", "No POI data has been loaded for the active categories yet. Wait for the categories to load, or enable another category.")}
                       </div>
                     ) : (
                       nearestResults.map((poi) => {
@@ -1892,11 +1957,11 @@ useEffect(() => {
                             <div className="flex items-start justify-between gap-3">
                               <div className="min-w-0">
                                 <div className="font-medium">
-                                  {cfg.icon} {cfg.label}
+                                  {cfg.icon} {cfg.label[lang]}
                                 </div>
                                 <div className="truncate text-muted-foreground">{poi.name}</div>
                               </div>
-                              <div className="shrink-0 text-right font-semibold">{formatDistance(poi.distanceM)}</div>
+                              <div className="shrink-0 text-right font-semibold">{formatDistance(poi.distanceM, lang)}</div>
                             </div>
                           </div>
                         );
@@ -1908,15 +1973,15 @@ useEffect(() => {
 
               <div className="border-t pt-4">
                 <div className="mb-3">
-                  <div className="font-medium">Podatki občine</div>
+                  <div className="font-medium">{t("Podatki občine", "Municipality data")}</div>
                   <div className="text-sm text-muted-foreground">
-                    Kliknite občinski krog za cene, dostop do storitev in kakovost vzorca. Izbira regije prikaže transakcijske točke.
+                    {t("Kliknite občinski krog za cene, dostop do storitev in kakovost vzorca. Izbira regije prikaže transakcijske točke.", "Click a municipality circle for prices, access to services and sample quality. Selecting a region shows transaction points.")}
                   </div>
                 </div>
 
                 {!selectedData ? (
                   <div className="rounded-lg border border-dashed p-4 text-sm text-muted-foreground">
-                    Trenutno ni izbrane občine. Kliknite enega od občinskih krogov na zemljevidu.
+                    {t("Trenutno ni izbrane občine. Kliknite enega od občinskih krogov na zemljevidu.", "No municipality is currently selected. Click one of the municipality circles on the map.")}
                   </div>
                 ) : (
                   <div className="space-y-4">
@@ -1924,7 +1989,9 @@ useEffect(() => {
                       <div className="flex items-start justify-between gap-3">
                         <div>
                           <div className="text-xl font-semibold">{selectedData.displayMunicipality}</div>
-                          <div className="text-sm text-muted-foreground">Leto podatkov: {selectedData.saleYear}</div>
+                          <div className="text-sm text-muted-foreground">
+                            {t("Leto podatkov", "Data year")}: {selectedData.saleYear}
+                          </div>
                         </div>
                         <span className={`shrink-0 rounded-full border px-2 py-1 text-xs font-medium ${selectedData.sampleConfidence.className}`}>
                           {selectedData.sampleConfidence.shortLabel}
@@ -1939,112 +2006,124 @@ useEffect(() => {
 
                     <div className="grid grid-cols-2 gap-3">
                       <div className="rounded-lg border p-3">
-                        <div className="text-xs text-muted-foreground">Povpr. cena / m²</div>
-                        <div className="text-lg font-semibold">{formatPricePerM2(selectedData.avgPricePerM2)}</div>
+                        <div className="text-xs text-muted-foreground">{t("Povpr. cena / m²", "Avg. price / m²")}</div>
+                        <div className="text-lg font-semibold">{formatPricePerM2(selectedData.avgPricePerM2, lang)}</div>
                       </div>
 
                       <div className="rounded-lg border p-3">
-                        <div className="text-xs text-muted-foreground">Mediana cena / m²</div>
-                        <div className="text-lg font-semibold">{formatPricePerM2(selectedData.medianPricePerM2)}</div>
+                        <div className="text-xs text-muted-foreground">{t("Mediana cena / m²", "Median price / m²")}</div>
+                        <div className="text-lg font-semibold">{formatPricePerM2(selectedData.medianPricePerM2, lang)}</div>
                       </div>
 
                       <div className="rounded-lg border p-3">
-                        <div className="text-xs text-muted-foreground">Št. transakcij</div>
-                        <div className="text-lg font-semibold">{selectedData.sampleCount.toLocaleString("sl-SI")}</div>
-                        <div className="text-xs text-muted-foreground">kakovost vzorca</div>
+                        <div className="text-xs text-muted-foreground">{t("Št. transakcij", "Transactions")}</div>
+                        <div className="text-lg font-semibold">{selectedData.sampleCount.toLocaleString(locale)}</div>
+                        <div className="text-xs text-muted-foreground">{t("kakovost vzorca", "sample quality")}</div>
                       </div>
 
                       <div className="rounded-lg border p-3">
-                        <div className="text-xs text-muted-foreground">Razmerje dostopnosti</div>
+                        <div className="text-xs text-muted-foreground">{t("Razmerje dostopnosti", "Affordability ratio")}</div>
                         <div className="text-lg font-semibold">
-                          {selectedData.affordabilityRatio != null ? selectedData.affordabilityRatio.toFixed(2) : "V pripravi"}
+                          {selectedData.affordabilityRatio != null ? selectedData.affordabilityRatio.toFixed(2) : t("V pripravi", "In preparation")}
                         </div>
                         <div className="text-xs text-muted-foreground">
-                          {selectedData.avgNetSalary == null ? "podatek o plači še ni združen" : "mesečnih plač za 1 m²"}
+                          {selectedData.avgNetSalary == null
+                            ? t("podatek o plači še ni združen", "salary data not yet merged")
+                            : t("mesečnih plač za 1 m²", "monthly salaries per 1 m²")}
                         </div>
                       </div>
                     </div>
 
                     <div className="space-y-3 rounded-lg border p-3 text-sm">
                       <div>
-                        <div className="font-medium">Dostop do storitev</div>
+                        <div className="font-medium">{t("Dostop do storitev", "Access to services")}</div>
                         <div className="text-xs text-muted-foreground">
-                          Median distance pove tipično oddaljenost transakcij v občini do kategorije.
+                          {t("Median distance pove tipično oddaljenost transakcij v občini do kategorije.", "The median distance shows the typical distance from transactions in the municipality to each category.")}
                         </div>
                       </div>
 
                       {[
                         {
                           icon: "🛒",
-                          label: "Trgovina",
+                          key: "Trgovina",
+                          label: t("Trgovina", "Grocery store"),
                           distance: selectedData.medianGroceryM,
                           share: selectedData.shareGroceryWithin500m,
                           shareLabel: "≤ 500 m",
                         },
                         {
                           icon: "🏫",
-                          label: "Šola",
+                          key: "Šola",
+                          label: t("Šola", "School"),
                           distance: selectedData.medianSchoolM,
                           share: selectedData.shareSchoolWithin1000m,
                           shareLabel: "≤ 1000 m",
                         },
                         {
                           icon: "💊",
-                          label: "Lekarna",
+                          key: "Lekarna",
+                          label: t("Lekarna", "Pharmacy"),
                           distance: selectedData.medianPharmacyM,
                           share: selectedData.sharePharmacyWithin1000m,
                           shareLabel: "≤ 1000 m",
                         },
                         {
                           icon: "🏥",
-                          label: "Zdravstvo",
+                          key: "Zdravstvo",
+                          label: t("Zdravstvo", "Healthcare"),
                           distance: selectedData.medianHealthcareM,
                           share: null,
                           shareLabel: null,
                         },
                         {
                           icon: "🌳",
-                          label: "Park",
+                          key: "Park",
+                          label: t("Park", "Park"),
                           distance: selectedData.medianParkM,
                           share: null,
                           shareLabel: null,
                         },
                         {
                           icon: "🚌",
-                          label: "Bus / javni prevoz",
+                          key: "Bus / javni prevoz",
+                          label: t("Bus / javni prevoz", "Bus / public transport"),
                           distance: selectedData.medianBusStopM,
                           share: null,
                           shareLabel: null,
                         },
                         {
                           icon: "🚆",
-                          label: "Železnica",
+                          key: "Železnica",
+                          label: t("Železnica", "Railway"),
                           distance: selectedData.medianRailStopM,
                           share: null,
                           shareLabel: null,
                         },
                         {
                           icon: "🛣️",
-                          label: "AC priključek, drive",
+                          key: "AC priključek, drive",
+                          label: t("AC priključek, drive", "Motorway junction, drive"),
                           distance: selectedData.medianMotorwayJunctionDriveM,
                           share: null,
                           shareLabel: null,
                         },
                       ].map((item) => (
-                        <div key={item.label} className="rounded-md border p-2">
+                        <div key={item.key} className="rounded-md border p-2">
                           <div className="flex items-center justify-between gap-3">
                             <div className="min-w-0">
                               <div className="font-medium">
                                 {item.icon} {item.label}
                               </div>
                               <div className="text-xs text-muted-foreground">
-                                {item.shareLabel ? `${formatPercent(item.share)} ${item.shareLabel}` : "mediana občinskih transakcij"}
+                                {item.shareLabel
+                                  ? `${formatPercent(item.share, lang)} ${item.shareLabel}`
+                                  : t("mediana občinskih transakcij", "median of municipal transactions")}
                               </div>
                             </div>
                             <div className="shrink-0 text-right">
-                              <div className="font-semibold">{formatDistance(item.distance)}</div>
+                              <div className="font-semibold">{formatDistance(item.distance, lang)}</div>
                               <div className={`text-xs font-medium ${getDistanceQualityClass(item.distance)}`}>
-                                {getDistanceQualityLabel(item.distance)}
+                                {getDistanceQualityLabel(item.distance, lang)}
                               </div>
                             </div>
                           </div>
@@ -2053,14 +2132,14 @@ useEffect(() => {
                     </div>
 
                     <div className="space-y-2 rounded-lg border p-3 text-sm">
-                      <div className="font-medium">Reprezentativni občinski primeri</div>
+                      <div className="font-medium">{t("Reprezentativni občinski primeri", "Representative municipal examples")}</div>
                       <div className="text-xs text-muted-foreground">
-                        Izbrani primeri pomagajo pojasniti tipične razdalje v občini; ne predstavljajo vseh storitev.
+                        {t("Izbrani primeri pomagajo pojasniti tipične razdalje v občini; ne predstavljajo vseh storitev.", "The selected examples help explain typical distances in the municipality; they do not represent all services.")}
                       </div>
 
                       {selectedRepresentativePois.length === 0 ? (
                         <div className="text-muted-foreground">
-                          Za to občino ni reprezentativnih primerov za trenutno aktivne POI kategorije.
+                          {t("Za to občino ni reprezentativnih primerov za trenutno aktivne POI kategorije.", "There are no representative examples for this municipality in the currently active POI categories.")}
                         </div>
                       ) : (
                         <div className="space-y-2">
@@ -2071,15 +2150,17 @@ useEffect(() => {
                                 <div className="flex items-start justify-between gap-3">
                                   <div className="min-w-0">
                                     <div className="font-medium">
-                                      {meta.icon} {meta.label}
+                                      {meta.icon} {repPoiLabel(poi.category as RepresentativePoiCategory, lang)}
                                     </div>
                                     <div className="truncate text-muted-foreground">{poi.poiName}</div>
                                   </div>
-                                  <div className="shrink-0 text-right font-medium">{formatDistance(poi.repTxNearestDistanceM)}</div>
+                                  <div className="shrink-0 text-right font-medium">{formatDistance(poi.repTxNearestDistanceM, lang)}</div>
                                 </div>
                                 <div className="mt-1 text-xs text-muted-foreground">
-                                  Mediana občine: {formatDistance(poi.municipalityMedianDistanceM)}
-                                  {poi.repTxDriveDistanceM != null ? ` · Drive do AC: ${formatDistance(poi.repTxDriveDistanceM)}` : ""}
+                                  {t("Mediana občine", "Municipal median")}: {formatDistance(poi.municipalityMedianDistanceM, lang)}
+                                  {poi.repTxDriveDistanceM != null
+                                    ? ` · ${t("Vožnja do AC", "Drive to motorway")}: ${formatDistance(poi.repTxDriveDistanceM, lang)}`
+                                    : ""}
                                 </div>
                               </div>
                             );
@@ -2095,53 +2176,53 @@ useEffect(() => {
                         className="flex w-full items-center justify-between px-3 py-2 font-medium hover:bg-muted"
                         aria-expanded={advancedMunicipalityOpen}
                       >
-                        <span>Dodatne podrobnosti</span>
+                        <span>{t("Dodatne podrobnosti", "More details")}</span>
                         <span>{advancedMunicipalityOpen ? "−" : "+"}</span>
                       </button>
 
                       {advancedMunicipalityOpen && (
                         <div className="space-y-3 border-t p-3">
                           <div className="space-y-2">
-                            <div className="font-medium">Deleži bližine</div>
+                            <div className="font-medium">{t("Deleži bližine", "Proximity shares")}</div>
                             <div className="flex items-center justify-between">
-                              <span className="text-muted-foreground">Šola znotraj 500 m</span>
-                              <span className="font-medium">{formatPercent(selectedData.shareSchoolWithin500m)}</span>
+                              <span className="text-muted-foreground">{t("Šola znotraj 500 m", "School within 500 m")}</span>
+                              <span className="font-medium">{formatPercent(selectedData.shareSchoolWithin500m, lang)}</span>
                             </div>
                             <div className="flex items-center justify-between">
-                              <span className="text-muted-foreground">Šola znotraj 1000 m</span>
-                              <span className="font-medium">{formatPercent(selectedData.shareSchoolWithin1000m)}</span>
+                              <span className="text-muted-foreground">{t("Šola znotraj 1000 m", "School within 1000 m")}</span>
+                              <span className="font-medium">{formatPercent(selectedData.shareSchoolWithin1000m, lang)}</span>
                             </div>
                             <div className="flex items-center justify-between">
-                              <span className="text-muted-foreground">Trgovina znotraj 500 m</span>
-                              <span className="font-medium">{formatPercent(selectedData.shareGroceryWithin500m)}</span>
+                              <span className="text-muted-foreground">{t("Trgovina znotraj 500 m", "Grocery within 500 m")}</span>
+                              <span className="font-medium">{formatPercent(selectedData.shareGroceryWithin500m, lang)}</span>
                             </div>
                             <div className="flex items-center justify-between">
-                              <span className="text-muted-foreground">Trgovina znotraj 1000 m</span>
-                              <span className="font-medium">{formatPercent(selectedData.shareGroceryWithin1000m)}</span>
+                              <span className="text-muted-foreground">{t("Trgovina znotraj 1000 m", "Grocery within 1000 m")}</span>
+                              <span className="font-medium">{formatPercent(selectedData.shareGroceryWithin1000m, lang)}</span>
                             </div>
                             <div className="flex items-center justify-between">
-                              <span className="text-muted-foreground">Lekarna znotraj 1000 m</span>
-                              <span className="font-medium">{formatPercent(selectedData.sharePharmacyWithin1000m)}</span>
+                              <span className="text-muted-foreground">{t("Lekarna znotraj 1000 m", "Pharmacy within 1000 m")}</span>
+                              <span className="font-medium">{formatPercent(selectedData.sharePharmacyWithin1000m, lang)}</span>
                             </div>
                             <div className="flex items-center justify-between">
-                              <span className="text-muted-foreground">Lekarna znotraj 2000 m</span>
-                              <span className="font-medium">{formatPercent(selectedData.sharePharmacyWithin2000m)}</span>
+                              <span className="text-muted-foreground">{t("Lekarna znotraj 2000 m", "Pharmacy within 2000 m")}</span>
+                              <span className="font-medium">{formatPercent(selectedData.sharePharmacyWithin2000m, lang)}</span>
                             </div>
                           </div>
 
                           <div className="space-y-2 border-t pt-3">
-                            <div className="font-medium">Rangi in odstopanja</div>
+                            <div className="font-medium">{t("Rangi in odstopanja", "Ranks and deviations")}</div>
                             <div className="flex items-center justify-between">
-                              <span className="text-muted-foreground">Rang po ceni</span>
-                              <span className="font-medium">{selectedData.priceRank ? `#${selectedData.priceRank}` : "Ni podatka"}</span>
+                              <span className="text-muted-foreground">{t("Rang po ceni", "Price rank")}</span>
+                              <span className="font-medium">{selectedData.priceRank ? `#${selectedData.priceRank}` : t("Ni podatka", "No data")}</span>
                             </div>
                             <div className="flex items-center justify-between">
-                              <span className="text-muted-foreground">Rang po dostopnosti</span>
-                              <span className="font-medium">{selectedData.affordabilityRank ? `#${selectedData.affordabilityRank}` : "Ni podatka"}</span>
+                              <span className="text-muted-foreground">{t("Rang po dostopnosti", "Affordability rank")}</span>
+                              <span className="font-medium">{selectedData.affordabilityRank ? `#${selectedData.affordabilityRank}` : t("Ni podatka", "No data")}</span>
                             </div>
                             <div className="flex items-center justify-between">
                               <span className="text-muted-foreground">
-                                Cena vs. tehtano povpr. {mapComparisonYear}
+                                {t("Cena vs. tehtano povpr.", "Price vs. weighted avg.")} {mapComparisonYear}
                               </span>
                               <span
                                 className={`font-medium ${
@@ -2153,12 +2234,12 @@ useEffect(() => {
                                 }`}
                               >
                                 {selectedData.priceDeltaPct == null
-                                  ? "Ni podatka"
+                                  ? t("Ni podatka", "No data")
                                   : `${selectedData.priceDeltaPct >= 0 ? "+" : ""}${selectedData.priceDeltaPct.toFixed(1)}%`}
                               </span>
                             </div>
                             <div className="flex items-center justify-between">
-                              <span className="text-muted-foreground">Neto plača vs. povpr. SLO</span>
+                              <span className="text-muted-foreground">{t("Neto plača vs. povpr. SLO", "Net salary vs. SLO avg.")}</span>
                               <span
                                 className={`font-medium ${
                                   selectedData.salaryDeltaPct == null
@@ -2169,16 +2250,16 @@ useEffect(() => {
                                 }`}
                               >
                                 {selectedData.salaryDeltaPct == null
-                                  ? "Ni podatka"
+                                  ? t("Ni podatka", "No data")
                                   : `${selectedData.salaryDeltaPct >= 0 ? "+" : ""}${selectedData.salaryDeltaPct.toFixed(1)}%`}
                               </span>
                             </div>
                           </div>
 
                           <div className="space-y-2 border-t pt-3">
-                            <div className="font-medium">Opomba o metodologiji</div>
+                            <div className="font-medium">{t("Opomba o metodologiji", "Methodology note")}</div>
                             <div className="text-muted-foreground">
-                              Občinske metrike so agregirane iz transakcij. Iskanje najbližje storitve uporablja širši nabor točk interesa kot izbrani občinski primeri.
+                              {t("Občinske metrike so agregirane iz transakcij. Iskanje najbližje storitve uporablja širši nabor točk interesa kot izbrani občinski primeri.", "Municipal metrics are aggregated from transactions. The nearest-service search uses a broader set of points of interest than the selected municipal examples.")}
                             </div>
                           </div>
                         </div>
@@ -2189,7 +2270,7 @@ useEffect(() => {
                       onClick={() => setSelectedMunicipality(null)}
                       className="w-full rounded-md border px-3 py-2 text-sm font-medium hover:bg-muted"
                     >
-                      Počisti izbor občine
+                      {t("Počisti izbor občine", "Clear municipality selection")}
                     </button>
                   </div>
                 )}

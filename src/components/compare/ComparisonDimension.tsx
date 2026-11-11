@@ -1,5 +1,6 @@
 import type { ReactNode } from "react";
 import type { LucideIcon } from "lucide-react";
+import { useLanguage } from "@/i18n/LanguageContext";
 
 type MunicipalityValue = {
   name: string;
@@ -26,7 +27,10 @@ const ComparisonDimension = ({
   second,
   difference,
   footnote,
-}: ComparisonDimensionProps) => (
+}: ComparisonDimensionProps) => {
+  const { t } = useLanguage();
+
+  return (
   <section aria-labelledby={`${id}-title`} className="overflow-hidden rounded-xl border bg-card shadow-sm">
     <div className="border-b bg-muted/35 px-4 py-4 sm:px-5">
       <div className="flex items-start gap-3">
@@ -47,7 +51,7 @@ const ComparisonDimension = ({
 
     <div className="grid grid-cols-2 gap-px bg-border">
       <div className="min-w-0 bg-card p-4 sm:p-5">
-        <p className="text-[0.6875rem] font-semibold uppercase tracking-[0.16em] text-muted-foreground">Občina A</p>
+        <p className="text-[0.6875rem] font-semibold uppercase tracking-[0.16em] text-muted-foreground">{t("Občina A", "Municipality A")}</p>
         <p className="mt-1 truncate text-sm font-medium text-foreground" title={first.name}>
           {first.name}
         </p>
@@ -57,7 +61,7 @@ const ComparisonDimension = ({
       </div>
 
       <div className="min-w-0 bg-card p-4 sm:p-5">
-        <p className="text-[0.6875rem] font-semibold uppercase tracking-[0.16em] text-muted-foreground">Občina B</p>
+        <p className="text-[0.6875rem] font-semibold uppercase tracking-[0.16em] text-muted-foreground">{t("Občina B", "Municipality B")}</p>
         <p className="mt-1 truncate text-sm font-medium text-foreground" title={second.name}>
           {second.name}
         </p>
@@ -68,11 +72,12 @@ const ComparisonDimension = ({
     </div>
 
     <div className="border-t px-4 py-3.5 sm:px-5">
-      <p className="text-[0.6875rem] font-semibold uppercase tracking-[0.16em] text-muted-foreground">Razlika A glede na B</p>
+      <p className="text-[0.6875rem] font-semibold uppercase tracking-[0.16em] text-muted-foreground">{t("Razlika A glede na B", "Difference of A relative to B")}</p>
       <p className="mt-1 text-sm leading-6 text-foreground">{difference}</p>
       {footnote && <p className="mt-1 text-xs leading-5 text-muted-foreground">{footnote}</p>}
     </div>
   </section>
-);
+  );
+};
 
 export default ComparisonDimension;

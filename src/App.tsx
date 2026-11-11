@@ -6,6 +6,7 @@ import { Toaster as Sonner } from "@/components/ui/sonner";
 import { Toaster } from "@/components/ui/toaster";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import AppShell from "@/components/layout/AppShell";
+import { LanguageProvider, useLanguage } from "@/i18n/LanguageContext";
 import Index from "./pages/Index.tsx";
 import NotFound from "./pages/NotFound.tsx";
 
@@ -15,19 +16,23 @@ const MethodologyPage = lazy(() => import("./pages/MethodologyPage.tsx"));
 
 const queryClient = new QueryClient();
 
-const PageFallback = () => (
+const PageFallback = () => {
+  const { t } = useLanguage();
+  return (
   <div className="mx-auto flex min-h-[55vh] max-w-[1480px] items-center justify-center px-4" role="status">
     <div className="flex items-center gap-3 text-sm font-medium text-muted-foreground">
       <span className="h-2.5 w-2.5 animate-pulse rounded-full bg-primary" aria-hidden="true" />
-      Nalagam pogled …
+      {t("Nalagam pogled …", "Loading view …")}
     </div>
   </div>
-);
+  );
+};
 
 const lazyPage = (page: ReactNode) => <Suspense fallback={<PageFallback />}>{page}</Suspense>;
 
 const App = () => (
   <QueryClientProvider client={queryClient}>
+    <LanguageProvider>
     <TooltipProvider>
       <Toaster />
       <Sonner />
@@ -43,6 +48,7 @@ const App = () => (
         </Routes>
       </BrowserRouter>
     </TooltipProvider>
+    </LanguageProvider>
   </QueryClientProvider>
 );
 
