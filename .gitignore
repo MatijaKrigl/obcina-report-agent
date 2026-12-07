@@ -38,3 +38,4 @@ __pycache__/
 # Generated SQLite database (rebuild with: uv run python -m obcina_agent.build_db)
 data/*.db
 data/*.db-journal
+data/*.db.tmp
