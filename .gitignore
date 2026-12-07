@@ -23,3 +23,18 @@ dist-ssr
 *.sln
 *.sw?
 public/data/*.partial.json
+
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+.pytest_cache/
+
+# Secrets: only .env.example is committed
+.env
+.env.*
+!.env.example
+
+# Generated SQLite database (rebuild with: uv run python -m obcina_agent.build_db)
+data/*.db
+data/*.db-journal

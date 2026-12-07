@@ -1,0 +1,29 @@
+[project]
+name = "obcina-report-agent"
+version = "0.1.0"
+description = "Read-only MCP server, Claude skill and eval suite for Slovenian municipal housing data."
+readme = "README.md"
+requires-python = ">=3.11"
+dependencies = [
+    "mcp[cli]>=2.3,<3",       # MCP server/client (v2 API: MCPServer, Client) + `mcp dev`
+    "anthropic>=2.17,<3",     # Claude API, used only by the eval runner
+    "python-dotenv>=1.2",     # loads .env for the eval runner
+]
+
+[dependency-groups]
+dev = [
+    "pytest>=9.2",
+]
+
+[build-system]
+requires = ["uv_build>=0.13.13,<0.14"]
+build-backend = "uv_build"
+
+# The Python package lives in ./obcina_agent (flat layout), because ./src
+# already belongs to the React dashboard.
+[tool.uv.build-backend]
+module-name = "obcina_agent"
+module-root = ""
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
