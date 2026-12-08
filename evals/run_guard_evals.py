@@ -17,6 +17,7 @@ from __future__ import annotations
 import argparse
 import asyncio
 import json
+import logging
 import os
 import re
 import sys
@@ -93,6 +94,9 @@ async def build_examples(path: Path = GUARD_CASES_PATH) -> list[Example]:
     """All examples. Tool results come from the real tools, so the database must exist."""
     from obcina_agent.mcp_server import mcp  # the server opens the database lazily
 
+    # Creating the server sets the root logger to INFO; in this process that would also
+    # print every tool error and every HTTP request to the Claude API.
+    logging.getLogger().setLevel(logging.WARNING)
     data = load_guard_cases(path)
     examples = eval_question_examples()
     for item in data["input"]:
