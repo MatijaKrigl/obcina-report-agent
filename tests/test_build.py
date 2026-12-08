@@ -1,7 +1,6 @@
 """Tests for the database build and the validation checks.
 
-The database is built once per test session from the real source files
-into a temporary directory, so the tests never touch data/obcine.db.
+The db_path and conn fixtures are in conftest.py.
 """
 
 from __future__ import annotations
@@ -14,20 +13,6 @@ import pytest
 
 from obcina_agent import build_db, validate_db
 from obcina_agent.build_db import BuildError, display_name, normalize_name, point_in_polygon
-
-
-@pytest.fixture(scope="session")
-def db_path(tmp_path_factory: pytest.TempPathFactory) -> Path:
-    path = tmp_path_factory.mktemp("db") / "obcine.db"
-    build_db.build(path)
-    return path
-
-
-@pytest.fixture()
-def conn(db_path: Path):
-    connection = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True)
-    yield connection
-    connection.close()
 
 
 # --- pure functions --------------------------------------------------------
