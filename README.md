@@ -95,16 +95,17 @@ The eval runner needs an Anthropic API key in `.env`. The first command creates
 [ -f .env ] || cp .env.example .env
 uv run python -m evals.run_evals --dry-run
 uv run python -m evals.run_evals --estimate
-uv run python -m evals.run_evals --prompt-label v1
-uv run python -m evals.run_evals --set all --repeat 3 --prompt-label v1
+uv run python -m evals.run_evals --prompt-label v2
+uv run python -m evals.run_evals --set all --repeat 3 --prompt-label v2
 uv run python -m evals.compare_runs
 ```
 
 `--dry-run` prints the expected answers and needs no key. `--estimate` counts the
-prompt tokens with the free token-counting endpoint. A run of the 19 core cases
-with Claude Haiku 5.5 costs about one US cent, and `--max-cost` (default $0.50)
-stops a run before the next API call once the limit is spent. `--set all` adds
-the hard cases, and `--repeat 3` asks every question three times.
+prompt tokens with the free token-counting endpoint. `--set all` adds the hard
+cases, and `--repeat 3` asks every question three times. With Claude Haiku 5.5,
+a run of the 19 core cases costs about one US cent and all 29 cases three times
+about four cents. `--max-cost` (default $0.50) stops a run before the next API
+call once the limit is spent.
 
 ## Data
 
@@ -218,6 +219,8 @@ counts as broken.
 | --- | --- | --- | --- | ---: | ---: | ---: |
 | 2026-12-08 | Claude Haiku 5.5 | v1 | core, 1 attempt | 19/19 | 47 | $0.0081 |
 | 2026-12-08 | Claude Haiku 5.5 | v1 | core + hard, 3 attempts | 26/29 (3 flaky) | 220 | $0.0386 |
+| 2026-12-08 | Claude Haiku 5.5 | v2 | core + hard, 3 attempts | 29/29 | 223 | $0.0382 |
+| 2026-12-08 | Claude Sonnet 5.5 | v2 | core + hard, 1 attempt | 27/29 | 74 | $0.2136 |
 
 The perfect score on the core set is why the hard set exists: a set that every
 answer passes cannot separate a good agent from a weaker one.
@@ -229,6 +232,26 @@ price and said that 2 sales are too few. The machine-readable line was wrong.
 Twice its value was the region's price instead of the region's name, once it was
 the growth rate instead of the municipality, and once the line was missing. The
 fix therefore belongs in the eval instructions, not in the skill.
+
+Prompt v2 changes only those instructions: the form of the value follows what
+the question asks for, so a "which" question gets a list of names (regions
+included), and every reply must end with the line. The skill has the same
+SHA-256 in both runs. v2 passed 87 of 87 attempts at the same cost, and
+`compare_runs` reports 3 fixed and 0 broken cases. Three attempts per case is a
+small sample: 0 failures in 9 attempts after 4 in 9 is a strong hint, not proof
+(one-sided Fisher exact test, p ≈ 0.04).
+
+Claude Sonnet 5.5 with the same prompt passed 27 of 29 cases, with the same
+number of model calls per question and about 17 times the cost per attempt
+($0.0074 against $0.0004). Both failures are useful. In `agg_sales_2023` it added
+that the data has 37 sales of other property types, a difference it computed
+itself: the number is right, but the skill forbids the model's own arithmetic,
+and `numbers_traceable` caught it. In `hard_mixed_bled_price_rent` it gave the
+right price and said that rents are not in the data, but marked the whole answer
+`not_in_data`. The eval instructions do not say which status a half-answerable
+question gets, so this is another gap in the answer contract rather than a wrong
+answer. One attempt per case is too few to rank the two models. On this set
+Haiku 5.5 is as accurate and much cheaper, so it stays the default.
 
 ## Design decisions
 
@@ -246,6 +269,10 @@ fix therefore belongs in the eval instructions, not in the skill.
   hand, and a test makes sure the skill contains no number that is an eval answer.
 - **Prompt caching.** The tools and the system prompt are cached once per run,
   so most input tokens are billed at the cache-read rate.
+- **Fix the layer that failed, one change per run.** The v1 failures were in the
+  machine-readable answer line, so v2 changed only the eval instructions and
+  left the skill alone. The run fingerprints show which part of the prompt
+  changed between two runs.
 
 ## Repository layout
 
@@ -271,9 +298,13 @@ Secrets live only in `.env`, which git ignores.
 
 ## Roadmap
 
-- Eval instructions v2, which say that a "which" question is answered with
-  names, compared with v1 on the same cases and the same skill.
-- One comparison run with Claude Sonnet 5.5.
+- More hard cases. All 29 cases pass again with v2, so the set no longer
+  separates two prompt versions.
+- A `submit_answer` tool with a JSON schema instead of the `FINAL_ANSWER` text
+  line, so an answer can no longer be unparsable.
+- Eval instructions v3: a question that the data answers only in part gets the
+  status `answered` and the value of the part it can answer (the gap the Sonnet
+  run found).
 
 ## The dashboard this builds on
 
