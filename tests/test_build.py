@@ -14,7 +14,6 @@ import pytest
 from obcina_agent import build_db, validate_db
 from obcina_agent.build_db import BuildError, display_name, normalize_name, point_in_polygon
 
-
 # --- pure functions --------------------------------------------------------
 
 def test_normalize_name() -> None:
