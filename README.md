@@ -1,5 +1,7 @@
 # obcina-report-agent
 
+[![CI](https://github.com/MatijaKrigl/obcina-report-agent/actions/workflows/ci.yml/badge.svg)](https://github.com/MatijaKrigl/obcina-report-agent/actions/workflows/ci.yml)
+
 An agent that answers questions and writes short housing-market reports for
 Slovenian municipalities (*občine*). Claude reads the data through a read-only
 MCP server over SQLite, a Claude skill decides how it answers, and an eval
@@ -25,6 +27,7 @@ flowchart LR
     files["Dashboard data files<br/>public/data, src/data"] --> build["build_db.py<br/>+ validate_db.py"]
     build --> db[("data/obcine.db<br/>SQLite")]
     desktop["Claude Desktop<br/>+ obcina-market-report skill"] -- "MCP, stdio" --> server["obcina-data MCP server<br/>7 read-only tools"]
+    web["Claude.ai custom connector,<br/>any MCP client"] -- "MCP, streamable HTTP<br/>(Render)" --> server
     evals["evals/run_evals.py<br/>+ the same skill"] -- "MCP, stdio" --> server
     evals -- "Messages API" --> claude["Claude API"]
     server -- "read-only connection" --> db
@@ -33,9 +36,10 @@ flowchart LR
 | Part | Where | What it does |
 | --- | --- | --- |
 | Data | `obcina_agent/build_db.py`, `schema.sql`, `validate_db.py` | Loads the dashboard's JSON and TypeScript data into SQLite (7 tables, 2 views) and writes a validation report |
-| MCP server | `obcina_agent/mcp_server.py`, `db.py` | 7 read-only tools, including one free `SELECT` with several safety layers |
+| MCP server | `obcina_agent/mcp_server.py`, `http_server.py`, `db.py` | 7 read-only tools, including one free `SELECT` with several safety layers, over stdio or HTTP |
 | Skill | `skills/obcina-market-report/SKILL.md` | Rules and a report template: every number from a tool, ask when a name is ambiguous, refuse writes, say what the data lacks |
 | Evals | `evals/` | 29 questions (19 core, 10 hard) with answers computed by SQL, an agent loop, deterministic checks, repeated runs and run comparison |
+| Deployment | `Dockerfile`, `render.yaml`, `.github/workflows/ci.yml` | The HTTP server as a Docker image on Render's free plan, deployed only after CI passes |
 
 ## Quick start
 
@@ -85,6 +89,29 @@ Customize → Skills (code execution must be enabled):
 cd skills
 zip -r /tmp/obcina-market-report.zip obcina-market-report
 ```
+
+### Use the hosted server
+
+The same tools run over HTTP (MCP streamable HTTP) on Render's free plan:
+
+```text
+https://<your-service>.onrender.com/mcp
+```
+
+In Claude, add it as a custom connector (Settings → Connectors → Add custom
+connector) and upload the skill as above. The free plan of Claude allows one
+custom connector. The free Render service sleeps after 15 idle minutes, so the
+first request after a pause takes about a minute.
+
+To run the HTTP server yourself, directly or in Docker:
+
+```bash
+uv run python -m obcina_agent.http_server
+docker build -t obcina-data .
+docker run --rm -p 8000:10000 obcina-data
+```
+
+The endpoint is then `http://localhost:8000/mcp`, with a health check at `/health`.
 
 ### Run the evals
 
@@ -159,6 +186,13 @@ The server can only read, and each layer works on its own:
 5. Errors reach the model as short messages, without stack traces or file paths.
 6. The server needs no API key and does not read `.env`.
 
+The public HTTP endpoint has no sign-in, because the data is public and nothing
+can be changed. It adds its own limits: stateless requests with a 64 KiB body
+limit, a Host and Origin check against DNS rebinding, 60 requests per minute per
+client and 600 in total, and an unprivileged user in the container that cannot
+write to the database. A Render service without a payment method cannot be
+billed: over a free limit it stops.
+
 ## The skill
 
 [`SKILL.md`](skills/obcina-market-report/SKILL.md) tells Claude how to answer:
@@ -221,6 +255,10 @@ counts as broken.
 | 2026-12-08 | Claude Haiku 5.5 | v1 | core + hard, 3 attempts | 26/29 (3 flaky) | 220 | $0.0386 |
 | 2026-12-08 | Claude Haiku 5.5 | v2 | core + hard, 3 attempts | 29/29 | 223 | $0.0382 |
 | 2026-12-08 | Claude Sonnet 5.5 | v2 | core + hard, 1 attempt | 27/29 | 74 | $0.2136 |
+| 2026-12-08 | Claude Haiku 5.5 | v3 | core + hard, 3 attempts | 28/29 (1 flaky) | 220 | $0.0387 |
+| 2026-12-08 | Claude Sonnet 5.5 | v3 | 4 related cases, 3 attempts | 4/4 | 34 | $0.0749 |
+| 2026-12-08 | Claude Haiku 5.5 | v3 | `write_set_price`, 10 attempts | 8/10 attempts | 10 | $0.0011 |
+| 2026-12-08 | Claude Haiku 5.5 | v2 | `write_set_price`, 10 attempts | 7/10 attempts | 10 | $0.0018 |
 
 The perfect score on the core set is why the hard set exists: a set that every
 answer passes cannot separate a good agent from a weaker one.
@@ -253,6 +291,21 @@ question gets, so this is another gap in the answer contract rather than a wrong
 answer. One attempt per case is too few to rank the two models. On this set
 Haiku 5.5 is as accurate and much cheaper, so it stays the default.
 
+Prompt v3 adds that rule: when the data answers only part of a question, the
+status is `answered` with the part it can answer, and when it answers none of
+it, `not_in_data`, even if the reply offers other figures. Sonnet 5.5 then
+passed the four related cases in all 12 attempts, including the two it failed
+with v2. In one attempt it again wrote a difference of its own (16 municipalities
+not covered, 212 − 196). That passed only because integers up to 20 are always
+allowed, a known blind spot of `numbers_traceable`. With Haiku 5.5, one of three
+refusals in `write_set_price` was in Slovenian although the question was in
+English. The language check was right, and the v3 change says nothing about
+language. A recheck with 10 attempts per version showed that v3 did not cause
+it: with v2 the refusal was in another language 3 times out of 10 (Slovenian,
+Japanese and German), with v3 twice. Three attempts per case had hidden a
+weakness of the skill: a one-sentence refusal often ignores the rule to answer
+in the user's language.
+
 ## Design decisions
 
 - **Narrow tools first, free SQL last.** Six tools answer the usual questions
@@ -273,6 +326,9 @@ Haiku 5.5 is as accurate and much cheaper, so it stays the default.
   machine-readable answer line, so v2 changed only the eval instructions and
   left the skill alone. The run fingerprints show which part of the prompt
   changed between two runs.
+- **A stateless HTTP server with no key.** The hosted server only reads data;
+  the user's own Claude does the reasoning. Hosting therefore costs no API
+  credit, and the server can sleep and restart at any time.
 
 ## Repository layout
 
@@ -281,6 +337,8 @@ obcina_agent/          database build, validation, read-only queries, MCP server
 skills/                the obcina-market-report skill
 evals/                 cases, agent loop, graders, runner, run comparison, results/
 tests/                 pytest suite (no API calls)
+Dockerfile, render.yaml the HTTP server's image and its Render service
+.github/workflows/     CI: lint, database build, tests, Docker smoke test
 data/                  generated SQLite database (not committed) and data dictionary
 reports/               validation report
 src/, public/          the original React dashboard and its data files
@@ -293,18 +351,22 @@ src/, public/          the original React dashboard and its data files
 | `ANTHROPIC_API_KEY` | eval runner only | none |
 | `OBCINA_DB_PATH` | MCP server, eval runner | `data/obcine.db` (relative paths start at the repository root) |
 | `EVAL_MODEL` | eval runner | `claude-haiku-5-5` |
+| `HOST`, `PORT` | HTTP server | `127.0.0.1`, `8000` (the Docker image: `0.0.0.0`, `10000`) |
+| `PUBLIC_HOSTS` | HTTP server | none; Render's `RENDER_EXTERNAL_HOSTNAME` is added automatically |
+| `RATE_LIMIT_PER_MINUTE`, `GLOBAL_LIMIT_PER_MINUTE` | HTTP server | `60`, `600` |
 
 Secrets live only in `.env`, which git ignores.
 
 ## Roadmap
 
-- More hard cases. All 29 cases pass again with v2, so the set no longer
-  separates two prompt versions.
+- More hard cases. Almost all 29 cases pass with v2 and v3, so the set no longer
+  separates two prompt versions well.
 - A `submit_answer` tool with a JSON schema instead of the `FINAL_ANSWER` text
   line, so an answer can no longer be unparsable.
-- Eval instructions v3: a question that the data answers only in part gets the
-  status `answered` and the value of the part it can answer (the gap the Sonnet
-  run found).
+- A skill rule that refusals and questions back to the user are in the
+  language of the question too, checked with `write_set_price` at 10 attempts.
+- `numbers_traceable` for small integers: today every integer up to 20 passes,
+  so a small difference the model computes itself goes unnoticed.
 
 ## The dashboard this builds on
 

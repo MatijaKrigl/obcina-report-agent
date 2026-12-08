@@ -1,0 +1,25 @@
+# Render Blueprint: one free web service, built from the Dockerfile.
+# In Render: New > Blueprint, pick this repository, and Render reads this file.
+services:
+  - type: web
+    name: obcina-data
+    runtime: docker
+    plan: free
+    region: frankfurt
+    dockerfilePath: ./Dockerfile
+    healthCheckPath: /health
+    # Deploy a new commit on main only after the GitHub checks (CI) pass.
+    autoDeployTrigger: checksPass
+    buildFilter:
+      paths:
+        - Dockerfile
+        - pyproject.toml
+        - uv.lock
+        - obcina_agent/**
+        - public/data/**
+        - src/data/**
+    envVars:
+      - key: RATE_LIMIT_PER_MINUTE
+        value: "60"
+      - key: GLOBAL_LIMIT_PER_MINUTE
+        value: "600"

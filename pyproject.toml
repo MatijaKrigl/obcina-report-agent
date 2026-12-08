@@ -29,3 +29,11 @@ module-root = ""
 testpaths = ["tests"]
 # Lets the tests import the evals package from the repository root.
 pythonpath = ["."]
+
+[tool.ruff]
+line-length = 115
+target-version = "py311"
+
+[tool.ruff.lint]
+# pycodestyle errors and warnings, pyflakes, import order.
+select = ["E", "F", "W", "I"]

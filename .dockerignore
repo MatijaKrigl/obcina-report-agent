@@ -1,0 +1,13 @@
+# Send Docker only what the image needs (the repository also holds the React
+# dashboard, node_modules and a local .env).
+*
+!pyproject.toml
+!uv.lock
+!README.md
+!obcina_agent/
+!public/data/transactions.json
+!public/data/SR.geojson
+!src/data/realEstateData.ts
+!src/data/municipalityAccessibilityLatest.ts
+!src/data/municipalityCoordinates.ts
+**/__pycache__

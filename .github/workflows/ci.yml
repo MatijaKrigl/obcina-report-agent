@@ -1,0 +1,45 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  tests:
+    name: Lint and tests (no API key)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@v10
+        with:
+          version: "0.13.13"
+      - name: Install Python and dependencies
+        run: uv sync --locked
+      - name: Lint
+        run: uvx ruff@0.16.9 check
+      - name: Build and validate the database
+        run: |
+          uv run python -m obcina_agent.build_db
+          uv run python -m obcina_agent.validate_db
+      - name: Tests
+        run: uv run pytest -q
+
+  docker:
+    name: Docker image starts and answers
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - name: Build the image
+        run: docker build -t obcina-data .
+      - name: Start it and call the health check
+        run: |
+          docker run -d --name obcina -p 8000:10000 obcina-data
+          for i in $(seq 1 30); do curl -fsS http://localhost:8000/health && exit 0; sleep 1; done
+          docker logs obcina
+          exit 1
