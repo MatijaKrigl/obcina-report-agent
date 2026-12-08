@@ -27,3 +27,5 @@ module-root = ""
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+# Lets the tests import the evals package from the repository root.
+pythonpath = ["."]

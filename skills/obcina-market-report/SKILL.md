@@ -101,6 +101,6 @@ sales rather than asking prices, the regional average is weighted by sales.
 
 ## Formatting numbers
 
-- €/m² and €: whole numbers (2541.43 becomes 2,541 in English, 2.541 in Slovenian).
+- €/m² and €: whole numbers (1234.56 becomes 1,235 in English, 1.235 in Slovenian).
 - Ratios: 2 decimals. Percentages: 1 decimal. Distances: whole metres, as returned.
 - Copy percentages from the tool results; do not recompute them.
