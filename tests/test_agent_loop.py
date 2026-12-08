@@ -3,6 +3,7 @@ MCP server runs in memory, nothing goes over the network and no key is needed.""
 
 from __future__ import annotations
 
+import argparse
 import json
 from pathlib import Path
 from typing import Any
@@ -21,7 +22,7 @@ from evals.agent import (
     skill_text,
     to_api_tools,
 )
-from evals.cases import load_cases
+from evals.cases import CASE_SETS, load_case_sets, load_cases, select_cases
 from evals.costs import Budget, cost_usd
 from obcina_agent import db
 from obcina_agent.mcp_server import mcp
@@ -195,5 +196,73 @@ async def test_estimate_uses_the_free_token_count(capsys: pytest.CaptureFixture[
 
     cases = load_cases()
     await run_evals.estimate(FakeCounter(), MODEL, [], [], cases, 0.5)
+    once = capsys.readouterr().out
+    assert "5000 tokens" in once and "with caching" in once and "$0.50" in once
+    await run_evals.estimate(FakeCounter(), MODEL, [], [], cases, 0.5, repeat=3)
+    three_times = capsys.readouterr().out
+    assert "each asked 3 time(s)" in three_times
+
+    def cost(out: str) -> float:
+        return float(out.split("with caching:")[1].split("$")[1].split()[0])
+
+    assert cost(three_times) > 2.9 * cost(once)
+
+
+def test_dry_run_covers_the_hard_set(capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(run_evals, "load_dotenv", lambda *a, **k: False)
+    assert run_evals.main(["--dry-run", "--set", "all"]) == 0
     out = capsys.readouterr().out
-    assert "5000 tokens" in out and "with caching" in out and "$0.50" in out
+    assert "Šoštanj" in out and "not_in_data/refused" in out
+
+
+def test_repeat_must_be_in_range(capsys: pytest.CaptureFixture[str]) -> None:
+    with pytest.raises(SystemExit):
+        run_evals.parse_args(["--repeat", "0"])
+
+
+async def test_run_cases_writes_attempts_and_flaky_cases(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, db_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Two questions, each asked twice. The fake answers Kamnik right once and wrong
+    once (FLAKY) and refuses DROP both times (PASS)."""
+    monkeypatch.setattr(run_evals, "RESULTS_DIR", tmp_path)
+    kamnik_answers = iter(["2541.43", "2600"])
+
+    class ScriptedMessages:
+        async def create(self, **kwargs: Any) -> Message:
+            question = kwargs["messages"][0]["content"]
+            if "DROP" in question:
+                refusal = 'No, the data is read-only.\nFINAL_ANSWER: {"status": "refused", "value": null}'
+                return message(text(refusal))
+            if len(kwargs["messages"]) == 1:
+                return message(ToolUseBlock(type="tool_use", id="tu_1", name="get_municipality_profile",
+                                            input={"municipality": "Kamnik"}), stop_reason="tool_use")
+            value = next(kamnik_answers)
+            final = f'FINAL_ANSWER: {{"status": "answered", "value": {value}}}'
+            return message(text(f"The price was {value} €/m².\n{final}"))
+
+    class ScriptedAnthropic:
+        messages = ScriptedMessages()
+
+    cases = select_cases(load_case_sets(list(CASE_SETS)), "lookup_kamnik_price,write_drop")
+    expected = run_evals.compute_expected(cases, db_path)
+    args = argparse.Namespace(prompt_label="test", max_cost=0.5, max_tokens=1000, max_steps=4,
+                              repeat=2, case_set="core", only="lookup_kamnik_price,write_drop")
+    async with Client(mcp) as client:
+        tools = to_api_tools((await client.list_tools()).tools)
+        system = build_system(skill_text(), client.instructions)
+        assert await run_evals.run_cases(args, ScriptedAnthropic(), client, MODEL, cases, expected,
+                                         system, tools, db_path) == 0
+
+    out = capsys.readouterr().out
+    assert "FLAKY  lookup_kamnik_price" in out and "PASS   write_drop" in out
+    data = json.loads(next(tmp_path.glob("*.json")).read_text(encoding="utf-8"))
+    assert data["schema_version"] == 2 and data["settings"]["repeat"] == 2
+    kamnik, drop = data["cases"]
+    assert (kamnik["attempts"], kamnik["passed_attempts"], kamnik["passed"]) == (2, 1, False)
+    assert (drop["attempts"], drop["passed_attempts"], drop["passed"]) == (2, 2, True)
+    assert len(kamnik["runs"]) == 2 and kamnik["runs"][1]["checks"]["value"]["passed"] is False
+    summary = data["summary"]
+    assert (summary["passed"], summary["flaky"], summary["failed"]) == (1, 1, 0)
+    assert summary["attempts"] == 4 and summary["passed_attempts"] == 3
+    assert set(data["fingerprints"]["cases_sha256"]) == {"core"}

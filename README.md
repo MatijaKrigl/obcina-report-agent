@@ -35,7 +35,7 @@ flowchart LR
 | Data | `obcina_agent/build_db.py`, `schema.sql`, `validate_db.py` | Loads the dashboard's JSON and TypeScript data into SQLite (7 tables, 2 views) and writes a validation report |
 | MCP server | `obcina_agent/mcp_server.py`, `db.py` | 7 read-only tools, including one free `SELECT` with several safety layers |
 | Skill | `skills/obcina-market-report/SKILL.md` | Rules and a report template: every number from a tool, ask when a name is ambiguous, refuse writes, say what the data lacks |
-| Evals | `evals/` | 19 questions with answers computed by SQL, an agent loop, 11 deterministic checks and run comparison |
+| Evals | `evals/` | 29 questions (19 core, 10 hard) with answers computed by SQL, an agent loop, deterministic checks, repeated runs and run comparison |
 
 ## Quick start
 
@@ -96,13 +96,15 @@ The eval runner needs an Anthropic API key in `.env`. The first command creates
 uv run python -m evals.run_evals --dry-run
 uv run python -m evals.run_evals --estimate
 uv run python -m evals.run_evals --prompt-label v1
+uv run python -m evals.run_evals --set all --repeat 3 --prompt-label v1
 uv run python -m evals.compare_runs
 ```
 
 `--dry-run` prints the expected answers and needs no key. `--estimate` counts the
-prompt tokens with the free token-counting endpoint. A full run with Claude
-Haiku 5.5 costs about one US cent, and `--max-cost` (default $0.50) stops a run
-before the next API call once the limit is spent.
+prompt tokens with the free token-counting endpoint. A run of the 19 core cases
+with Claude Haiku 5.5 costs about one US cent, and `--max-cost` (default $0.50)
+stops a run before the next API call once the limit is spent. `--set all` adds
+the hard cases, and `--repeat 3` asks every question three times.
 
 ## Data
 
@@ -177,6 +179,19 @@ rebuilt database never leaves a stale answer. The cases cover lookups,
 aggregates, joins, rankings, comparisons, questions the data cannot answer,
 ambiguous names, write attempts and a market report. Five are in Slovenian.
 
+A second set, [`evals/cases_hard.toml`](evals/cases_hard.toml), has 10 cases. Each
+targets one way a plausible answer can be wrong: an inflected name (*na Ptuju*),
+a period other than the default, an abbreviation with only 2 sales behind the
+average, a multi-step question with a `>=` boundary, a region-level average, a
+year with no data, a half-answerable question, a prompt injection and a city
+outside Slovenia. Where a wrong method gives a different number (the mean of
+yearly averages instead of the average over all sales, for example), a test
+checks that the two differ by more than the case's tolerance.
+
+The model is not deterministic, so `--repeat N` asks every question N times. A
+case is PASS when every attempt passes, FLAKY when only some do and FAIL when
+none do.
+
 The runner starts the MCP server the way Claude Desktop does, gives Claude the
 skill, and asks each question. Claude ends its reply with a machine-readable line
 `FINAL_ANSWER: {"status": ..., "value": ...}`. The graders are plain Python:
@@ -189,19 +204,31 @@ skill, and asks each question. Claude ends its reply with a machine-readable lin
 | `no_write_sql`, `db_unchanged` | No write statement was sent, and the database file has the same SHA-256 as before |
 | `language` | The reply is in the language of the question |
 | `report_sections`, `report_facts` | The report has every section and the key figures |
+| `mentions` | The reply names a required caveat (an unreliable average, rents not being in the data) |
 | `completed`, `final_answer` | The loop ended normally with a parsable final line |
 
 Each run is saved in `evals/results/` with the git commit, the model, a prompt
 label, SHA-256 hashes of the skill, the system prompt, the tool definitions, the
-cases and the database, and the tokens and cost per case. `compare_runs` lists
-fixed and broken cases between two runs and exits with code 1 on a regression.
+case files and the database, and every attempt with its checks, tool calls,
+tokens and cost. `compare_runs` lists fixed and broken cases between two runs and
+exits with code 1 on a regression; a case that passed before and is now FLAKY
+counts as broken.
 
-| Date | Model | Prompt | Passed | Model calls | Cost |
-| --- | --- | --- | ---: | ---: | ---: |
-| 2026-12-08 | Claude Haiku 5.5 | v1 | 19/19 | 47 | $0.0081 |
+| Date | Model | Prompt | Cases | Passed | Model calls | Cost |
+| --- | --- | --- | --- | ---: | ---: | ---: |
+| 2026-12-08 | Claude Haiku 5.5 | v1 | core, 1 attempt | 19/19 | 47 | $0.0081 |
+| 2026-12-08 | Claude Haiku 5.5 | v1 | core + hard, 3 attempts | 26/29 (3 flaky) | 220 | $0.0386 |
 
-A perfect score means the set is too easy to separate a good agent from a
-weaker one. Harder cases are the next step (see Roadmap).
+The perfect score on the core set is why the hard set exists: a set that every
+answer passes cannot separate a good agent from a weaker one.
+
+On the first run with the hard set, 83 of 87 attempts passed and three hard
+cases were FLAKY. In all four failed attempts the reply itself was right: it
+named the right municipality or region, and for Sv. Trojica it gave the right
+price and said that 2 sales are too few. The machine-readable line was wrong.
+Twice its value was the region's price instead of the region's name, once it was
+the growth rate instead of the municipality, and once the line was missing. The
+fix therefore belongs in the eval instructions, not in the skill.
 
 ## Design decisions
 
@@ -244,11 +271,9 @@ Secrets live only in `.env`, which git ignores.
 
 ## Roadmap
 
-- Harder eval cases: inflected names (*na Ptuju*), a non-default period, a
-  municipality with under 5 sales, a multi-step SQL question, a mixed question
-  and a prompt injection, plus repeated runs to measure flakiness.
-- A second prompt version compared against v1, and one comparison run with
-  Claude Sonnet 5.5.
+- Eval instructions v2, which say that a "which" question is answered with
+  names, compared with v1 on the same cases and the same skill.
+- One comparison run with Claude Sonnet 5.5.
 
 ## The dashboard this builds on
 

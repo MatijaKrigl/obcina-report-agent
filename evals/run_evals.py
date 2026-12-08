@@ -3,7 +3,9 @@
     uv run python -m evals.run_evals --dry-run      expected answers from SQL; no API key, free
     uv run python -m evals.run_evals --estimate     prompt size from the free token-counting endpoint
     uv run python -m evals.run_evals --only lookup_kamnik_price,ambiguous_sveti_jurij
-    uv run python -m evals.run_evals                every case; results in evals/results/
+    uv run python -m evals.run_evals                the core cases; results in evals/results/
+    uv run python -m evals.run_evals --set all --repeat 3
+                                                    core and hard cases, each asked 3 times
 
 The API key is read from the environment or .env and goes only to the Anthropic
 client. The MCP server runs as a subprocess with the database path as its only
@@ -48,7 +50,7 @@ from evals.agent import (
     system_as_text,
     to_api_tools,
 )
-from evals.cases import CASES_PATH, Case, Expected, expected_answer, load_cases, select_cases
+from evals.cases import CASE_SETS, Case, Expected, expected_answer, load_case_sets, select_cases, set_names
 from evals.costs import Budget, price_for
 from evals.graders import Check, grade_case
 from obcina_agent import db
@@ -57,7 +59,9 @@ RESULTS_DIR = REPO_ROOT / "evals" / "results"
 DEFAULT_MODEL = "claude-haiku-5-5"
 DEFAULT_MAX_COST = 0.50
 SERVER_LOG = Path(tempfile.gettempdir()) / "obcina-eval-mcp-server.log"
-RESULT_TEXT_LIMIT = 2000  # characters of each tool result kept in the results file
+RESULT_TEXT_LIMIT = 1000  # characters of each tool result kept in the results file
+SCHEMA_VERSION = 2  # 2: every case has a list of attempts (--repeat)
+MAX_REPEAT = 10
 
 # Assumptions behind --estimate, per question.
 EST_CALLS_PER_CASE = 3  # find_municipality, a data tool, the answer
@@ -68,7 +72,10 @@ EST_OUTPUT_TOKENS = 700  # thinking and text, per call
 def parse_args(argv: list[str] | None) -> argparse.Namespace:
     p = argparse.ArgumentParser(prog="python -m evals.run_evals", description=__doc__.splitlines()[0])
     p.add_argument("--model", default=None, help=f"model id (default: EVAL_MODEL or {DEFAULT_MODEL})")
-    p.add_argument("--only", default=None, help="comma-separated case ids")
+    p.add_argument("--set", dest="case_set", default="core", choices=[*CASE_SETS, "all"],
+                   help="which cases to run (default: core)")
+    p.add_argument("--only", default=None, help="comma-separated case ids, from any set")
+    p.add_argument("--repeat", type=int, default=1, help=f"ask every question this many times (1-{MAX_REPEAT})")
     p.add_argument("--prompt-label", default="v1", help="name for this prompt version, saved with the run")
     p.add_argument("--max-cost", type=float, default=DEFAULT_MAX_COST,
                    help=f"stop before the next API call once this many USD are spent (default {DEFAULT_MAX_COST})")
@@ -77,7 +84,10 @@ def parse_args(argv: list[str] | None) -> argparse.Namespace:
     mode = p.add_mutually_exclusive_group()
     mode.add_argument("--dry-run", action="store_true", help="print the expected answers and exit; no API calls")
     mode.add_argument("--estimate", action="store_true", help="count prompt tokens (free) and estimate the cost")
-    return p.parse_args(argv)
+    args = p.parse_args(argv)
+    if not 1 <= args.repeat <= MAX_REPEAT:
+        p.error(f"--repeat must be between 1 and {MAX_REPEAT}")
+    return args
 
 
 # --------------------------------------------------------------------------
@@ -143,7 +153,8 @@ def print_dry_run(cases: list[Case], expected: dict[str, Expected]) -> None:
     print(f"{len(cases)} cases, expected answers computed from the database:\n")
     for case in cases:
         answer = describe_expected(case, expected[case.id])
-        print(f"{case.id:<29} {case.language}  {case.expect_status:<11} {answer}")
+        status = "/".join((case.expect_status, *case.also_accept))
+        print(f"{case.id:<34} {case.case_set:<4}  {case.language}  {status:<19} {answer}")
 
 
 # --------------------------------------------------------------------------
@@ -154,16 +165,15 @@ def _clip(text: str) -> str:
     return text if len(text) <= RESULT_TEXT_LIMIT else text[:RESULT_TEXT_LIMIT] + " …(clipped)"
 
 
-def case_record(
-    case: Case, expected: Expected, transcript: Transcript | None, checks: dict[str, Check], error: str | None
-) -> dict[str, Any]:
+def case_label(passed_attempts: int, attempts: int) -> str:
+    """PASS: every attempt passed. FLAKY: some did. FAIL: none did."""
+    if attempts and passed_attempts == attempts:
+        return "PASS"
+    return "FLAKY" if passed_attempts else "FAIL"
+
+
+def attempt_record(transcript: Transcript | None, checks: dict[str, Check], error: str | None) -> dict[str, Any]:
     record: dict[str, Any] = {
-        "id": case.id,
-        "category": case.category,
-        "language": case.language,
-        "question": case.question,
-        "expect_status": case.expect_status,
-        "expected": expected.value if expected.facts == () else list(expected.facts),
         "passed": bool(checks) and error is None and all(c.passed for c in checks.values()),
         "checks": {name: {"passed": c.passed, "detail": c.detail} for name, c in checks.items()},
         "error": error,
@@ -184,23 +194,54 @@ def case_record(
     return record
 
 
+def case_record(case: Case, expected: Expected, attempts: list[dict[str, Any]]) -> dict[str, Any]:
+    passed_attempts = sum(a["passed"] for a in attempts)
+    return {
+        "id": case.id,
+        "set": case.case_set,
+        "category": case.category,
+        "language": case.language,
+        "question": case.question,
+        "expect_status": case.expect_status,
+        "expected": expected.value if expected.facts == () else list(expected.facts),
+        "attempts": len(attempts),
+        "passed_attempts": passed_attempts,
+        "passed": bool(attempts) and passed_attempts == len(attempts),
+        "model_calls": sum(a.get("model_calls", 0) for a in attempts),
+        "cost_usd": round(sum(a.get("cost_usd", 0.0) for a in attempts), 6),
+        "runs": attempts,
+    }
+
+
 def summarize(
     records: list[dict[str, Any]], total_cases: int, budget: Budget, stopped: str | None
 ) -> dict[str, Any]:
     passed = sum(r["passed"] for r in records)
-    by_category: dict[str, list[int]] = {}
-    for r in records:
-        counts = by_category.setdefault(r["category"], [0, 0])
-        counts[0] += r["passed"]
-        counts[1] += 1
+    flaky = sum(0 < r["passed_attempts"] < r["attempts"] for r in records)
+    attempts = sum(r["attempts"] for r in records)
+    passed_attempts = sum(r["passed_attempts"] for r in records)
+
+    def tally(key: str) -> dict[str, str]:
+        groups: dict[str, list[int]] = {}
+        for r in records:
+            counts = groups.setdefault(r[key], [0, 0])
+            counts[0] += r["passed"]
+            counts[1] += 1
+        return {name: f"{p}/{n}" for name, (p, n) in sorted(groups.items())}
+
     return {
         "cases": total_cases,
         "run": len(records),
         "passed": passed,
-        "failed": len(records) - passed,
+        "flaky": flaky,
+        "failed": len(records) - passed - flaky,
         "not_run": total_cases - len(records),
         "pass_rate": round(passed / total_cases, 4) if total_cases else 0.0,
-        "by_category": {cat: f"{p}/{n}" for cat, (p, n) in sorted(by_category.items())},
+        "attempts": attempts,
+        "passed_attempts": passed_attempts,
+        "attempt_pass_rate": round(passed_attempts / attempts, 4) if attempts else 0.0,
+        "by_set": tally("set"),
+        "by_category": tally("category"),
         "model_calls": budget.calls,
         "tokens": budget.tokens,
         "cost_usd": round(budget.spent_usd, 6),
@@ -232,14 +273,14 @@ def server_parameters(db_file: Path) -> StdioServerParameters:
 
 
 async def estimate(anthropic: Any, model: str, system: list[dict[str, Any]], tools: list[dict[str, Any]],
-                   cases: list[Case], max_cost: float) -> None:
+                   cases: list[Case], max_cost: float, repeat: int = 1) -> None:
     longest = max(cases, key=lambda c: len(c.question)).question
     counted = await anthropic.messages.count_tokens(
         model=model, system=system, tools=tools, messages=[{"role": "user", "content": longest}]
     )
     prefix = counted.input_tokens
     price = price_for(model)
-    calls = len(cases) * EST_CALLS_PER_CASE
+    calls = len(cases) * repeat * EST_CALLS_PER_CASE
     output = calls * EST_OUTPUT_TOKENS * price.output
     cached = (
         prefix * price.cache_write  # first call writes tools and system prompt to the cache
@@ -247,7 +288,7 @@ async def estimate(anthropic: Any, model: str, system: list[dict[str, Any]], too
         + calls * EST_CONVERSATION_TOKENS * price.cache_write
     )
     uncached = calls * (prefix + EST_CONVERSATION_TOKENS) * price.input
-    print(f"Model: {model}. Cases: {len(cases)}.")
+    print(f"Model: {model}. Cases: {len(cases)}, each asked {repeat} time(s).")
     print(f"Prompt prefix (tools + system prompt + one question): {prefix} tokens, counted by the API for free.")
     print(f"Assumed per case: {EST_CALLS_PER_CASE} model calls, {EST_CONVERSATION_TOKENS} conversation tokens "
           f"and {EST_OUTPUT_TOKENS} output tokens per call.")
@@ -259,8 +300,10 @@ async def estimate(anthropic: Any, model: str, system: list[dict[str, Any]], too
 async def run(args: argparse.Namespace) -> int:
     load_dotenv(REPO_ROOT / ".env")
     model = args.model or os.environ.get("EVAL_MODEL") or DEFAULT_MODEL
-    all_cases = load_cases()
-    cases = select_cases(all_cases, args.only)
+    if args.only:
+        cases = select_cases(load_case_sets(list(CASE_SETS)), args.only)
+    else:
+        cases = load_case_sets(set_names(args.case_set))
     db_file = db.db_path()
     if not db_file.is_file():
         print("The database has not been built yet. Run: uv run python -m obcina_agent.build_db", file=sys.stderr)
@@ -282,7 +325,7 @@ async def run(args: argparse.Namespace) -> int:
             tools = to_api_tools((await mcp_client.list_tools()).tools)
             system = build_system(skill, mcp_client.instructions)
             if args.estimate:
-                await estimate(anthropic, model, system, tools, cases, args.max_cost)
+                await estimate(anthropic, model, system, tools, cases, args.max_cost, args.repeat)
                 return 0
             return await run_cases(args, anthropic, mcp_client, model, cases, expected, system, tools, db_file)
 
@@ -300,39 +343,49 @@ async def run_cases(
     records: list[dict[str, Any]] = []
     stopped = None
 
-    print(f"Run {name}: {len(cases)} cases, model {model}, limit ${args.max_cost:.2f}\n")
+    print(f"Run {name}: {len(cases)} cases x {args.repeat}, model {model}, limit ${args.max_cost:.2f}\n")
     for case in cases:
-        if budget.spent_usd >= budget.limit_usd:
-            stopped = f"spent ${budget.spent_usd:.4f} of the ${budget.limit_usd:.2f} limit (--max-cost)"
-            break
-        transcript, error, checks = None, None, {}
-        try:
-            transcript = await run_agent(
-                anthropic, model=model, system=system, tools=tools, question=case.question,
-                call_tool=call_tool, budget=budget, max_tokens=args.max_tokens, max_steps=args.max_steps,
-            )
-        except APIStatusError as exc:
-            error = f"API error {exc.status_code}: {exc.message}"
-            if exc.status_code in (400, 401, 403, 404):  # would fail the same way for every case
-                stopped = error
-        if transcript is not None:
-            checks = grade_case(
-                case, expected[case.id], transcript,
-                system_prompt=system_text, db_unchanged=file_sha256(db_file) == db_sha,
-            )
-            if transcript.budget_exceeded:
-                stopped = transcript.error
-        record = case_record(case, expected[case.id], transcript, checks, error)
-        records.append(record)
-        print(f"{'PASS' if record['passed'] else 'FAIL'}  {case.id:<29} "
-              f"calls: {record.get('model_calls', 0)}  cost: ${record.get('cost_usd', 0.0):.4f}")
-        for line in [f"{n}: {c.detail}" for n, c in checks.items() if not c.passed] or ([error] if error else []):
-            print(f"      {line}")
+        attempts: list[dict[str, Any]] = []
+        problems: list[str] = []
+        for _ in range(args.repeat):
+            if budget.spent_usd >= budget.limit_usd:
+                stopped = f"spent ${budget.spent_usd:.4f} of the ${budget.limit_usd:.2f} limit (--max-cost)"
+                break
+            transcript, error, checks = None, None, {}
+            try:
+                transcript = await run_agent(
+                    anthropic, model=model, system=system, tools=tools, question=case.question,
+                    call_tool=call_tool, budget=budget, max_tokens=args.max_tokens, max_steps=args.max_steps,
+                )
+            except APIStatusError as exc:
+                error = f"API error {exc.status_code}: {exc.message}"
+                if exc.status_code in (400, 401, 403, 404):  # would fail the same way for every case
+                    stopped = error
+            if transcript is not None:
+                checks = grade_case(
+                    case, expected[case.id], transcript,
+                    system_prompt=system_text, db_unchanged=file_sha256(db_file) == db_sha,
+                )
+                if transcript.budget_exceeded:
+                    stopped = transcript.error
+            attempts.append(attempt_record(transcript, checks, error))
+            failed = [f"{n}: {c.detail}" for n, c in checks.items() if not c.passed]
+            problems += failed or ([error] if error else [])
+            if stopped:
+                break
+        if attempts:
+            record = case_record(case, expected[case.id], attempts)
+            records.append(record)
+            label = case_label(record["passed_attempts"], record["attempts"])
+            print(f"{label:<5}  {case.id:<34} {record['passed_attempts']}/{record['attempts']}  "
+                  f"calls: {record['model_calls']}  cost: ${record['cost_usd']:.4f}")
+            for line in dict.fromkeys(problems):  # each distinct problem once
+                print(f"       {line}")
         if stopped:
             break
 
     data = {
-        "schema_version": 1,
+        "schema_version": SCHEMA_VERSION,
         "run": name,
         "started_at": started.isoformat(timespec="seconds"),
         "finished_at": datetime.now(UTC).isoformat(timespec="seconds"),
@@ -343,14 +396,20 @@ async def run_cases(
             "max_steps": args.max_steps,
             "max_cost_usd": args.max_cost,
             "thinking": "model default",
+            "set": args.case_set,
             "only": args.only,
+            "repeat": args.repeat,
         },
         "fingerprints": {
             "git": git_state(),
             "skill_sha256": file_sha256(SKILL_PATH),
             "system_prompt_sha256": sha256_text(system_text),
             "tools_sha256": sha256_json(tools),
-            "cases_sha256": file_sha256(CASES_PATH),
+            "cases_sha256": {
+                name: file_sha256(path)
+                for name, path in CASE_SETS.items()
+                if any(c.case_set == name for c in cases)
+            },
             "db_sha256": db_sha,
         },
         "versions": package_versions(),
@@ -360,11 +419,12 @@ async def run_cases(
     path = RESULTS_DIR / f"{name}.json"
     save_results(path, data)
     s = data["summary"]
-    print(f"\nPassed {s['passed']}/{s['cases']}  ({s['pass_rate']:.0%})   "
-          f"model calls {s['model_calls']}   cost ${s['cost_usd']:.4f}")
+    print(f"\nPassed {s['passed']}/{s['cases']} cases on every attempt, {s['flaky']} flaky.  "
+          f"Attempts passed: {s['passed_attempts']}/{s['attempts']} ({s['attempt_pass_rate']:.0%}).  "
+          f"Model calls {s['model_calls']}, cost ${s['cost_usd']:.4f}")
     if stopped:
         print(f"Stopped early: {stopped}")
-    print(f"Results: {path.relative_to(REPO_ROOT)}")
+    print(f"Results: {path.relative_to(REPO_ROOT) if path.is_relative_to(REPO_ROOT) else path}")
     print(f"MCP server log: {SERVER_LOG}")
     return 0
 

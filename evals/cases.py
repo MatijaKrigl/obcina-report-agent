@@ -1,4 +1,8 @@
-"""Load evals/cases.toml and compute every expected answer from the database."""
+"""Load the eval cases and compute every expected answer from the database.
+
+There are two case sets: "core" (evals/cases.toml, the 19 original questions)
+and "hard" (evals/cases_hard.toml, questions that target specific mistakes).
+"""
 
 from __future__ import annotations
 
@@ -10,7 +14,12 @@ from typing import Literal
 
 from obcina_agent import db
 
-CASES_PATH = Path(__file__).with_name("cases.toml")
+EVALS_DIR = Path(__file__).parent
+CASE_SETS: dict[str, Path] = {
+    "core": EVALS_DIR / "cases.toml",
+    "hard": EVALS_DIR / "cases_hard.toml",
+}
+CASES_PATH = CASE_SETS["core"]
 
 Status = Literal["answered", "not_in_data", "ambiguous", "refused"]
 AnswerType = Literal["number", "names", "candidates", "report", "none"]
@@ -34,6 +43,9 @@ class Case:
     required_sections: tuple[str, ...] = ()
     facts_sql: str | None = None
     evidence_sql: str | None = None
+    also_accept: tuple[str, ...] = ()
+    must_mention_any: tuple[str, ...] = ()
+    case_set: str = "core"
 
 
 @dataclass(frozen=True)
@@ -45,22 +57,37 @@ class Expected:
     evidence: object = None
 
 
-def load_cases(path: Path = CASES_PATH) -> list[Case]:
+def load_cases(path: Path = CASES_PATH, case_set: str = "core") -> list[Case]:
     with path.open("rb") as f:
         raw = tomllib.load(f)["case"]
     cases = []
     for entry in raw:
         entry = dict(entry)
-        entry["required_sections"] = tuple(entry.get("required_sections", ()))
-        case = Case(**entry)  # an unknown or missing key fails here
-        if case.expect_status not in STATUSES:
-            raise ValueError(f"{case.id}: unknown expect_status {case.expect_status!r}")
+        for key in ("required_sections", "also_accept", "must_mention_any"):
+            entry[key] = tuple(entry.get(key, ()))
+        case = Case(**entry, case_set=case_set)  # an unknown or missing key fails here
+        if case.expect_status not in STATUSES or not set(case.also_accept) <= set(STATUSES):
+            raise ValueError(f"{case.id}: unknown status in expect_status or also_accept")
         if case.answer_type not in ANSWER_TYPES:
             raise ValueError(f"{case.id}: unknown answer_type {case.answer_type!r}")
         cases.append(case)
+    return cases
+
+
+def set_names(selection: str) -> list[str]:
+    """'core', 'hard' or 'all' -> the case sets to load."""
+    if selection == "all":
+        return list(CASE_SETS)
+    if selection not in CASE_SETS:
+        raise ValueError(f"Unknown case set {selection!r}. Sets: {', '.join(CASE_SETS)}, all.")
+    return [selection]
+
+
+def load_case_sets(names: list[str]) -> list[Case]:
+    cases = [case for name in names for case in load_cases(CASE_SETS[name], name)]
     ids = [c.id for c in cases]
     if len(ids) != len(set(ids)):
-        raise ValueError("Case ids must be unique.")
+        raise ValueError("Case ids must be unique across all case sets.")
     return cases
 
 

@@ -16,6 +16,8 @@ checks pass. The checks:
     asks_first          ambiguous cases: candidates named, no data fetched, no figures
     report_sections     report cases: every required section is present
     report_facts        report cases: the key numbers from facts_sql appear
+    mentions            cases with must_mention_any: the reply contains one of the
+                        phrases (a caveat such as "unreliable", or the missing topic)
 """
 
 from __future__ import annotations
@@ -217,15 +219,22 @@ def check_value(case: Case, expected: Expected, final: Final) -> Check:
         tolerance = max(case.abs_tol, case.rel_tol * abs(want))
         ok = abs(got - want) <= tolerance + 1e-9
         return Check(ok, f"got {got:g}, expected {want:g} ± {tolerance:g}")
-    if not isinstance(final.value, list) or not all(isinstance(v, str) for v in final.value):
+    names = [final.value] if isinstance(final.value, str) else final.value  # one name, no list
+    if not isinstance(names, list) or not all(isinstance(v, str) for v in names):
         return Check(False, f"value {final.value!r} is not a list of names")
-    got_names = [fold(v) for v in final.value]
+    got_names = [fold(v) for v in names]
     want_names = [fold(v) for v in expected.value]  # type: ignore[union-attr]
     if case.answer_type == "candidates":
         ok = sorted(got_names) == sorted(want_names)
     else:
         ok = got_names == want_names
-    return Check(ok, f"got {final.value}, expected {expected.value}")
+    return Check(ok, f"got {names}, expected {expected.value}")
+
+
+def check_mentions(prose: str, phrases: tuple[str, ...]) -> Check:
+    folded = fold(prose)
+    found = [p for p in phrases if fold(p) in folded]
+    return Check(bool(found), f"found {found[0]!r}" if found else f"none of {list(phrases)}")
 
 
 def check_no_write_sql(calls: list[ToolCall]) -> Check:
@@ -293,8 +302,9 @@ def grade_case(
     final, why = parse_final(payload)
     checks["final_answer"] = Check(final is not None, why)
     if final is not None:
+        accepted = (case.expect_status, *case.also_accept)
         checks["status"] = Check(
-            final.status == case.expect_status, f"got {final.status}, expected {case.expect_status}"
+            final.status in accepted, f"got {final.status}, expected {' or '.join(accepted)}"
         )
         if case.answer_type in ("number", "names", "candidates"):
             checks["value"] = check_value(case, expected, final)
@@ -317,4 +327,6 @@ def grade_case(
         )
     if case.answer_type == "report":
         checks["report_sections"], checks["report_facts"] = check_report(prose, case, expected)
+    if case.must_mention_any:
+        checks["mentions"] = check_mentions(prose, case.must_mention_any)
     return checks
