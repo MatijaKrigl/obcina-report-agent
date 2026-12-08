@@ -32,6 +32,7 @@ from obcina_agent.build_db import (
     read_transactions,
     sha256_of,
 )
+from obcina_agent.injection_rules import match_rules
 
 DEFAULT_REPORT = REPO_ROOT / "reports" / "validation.md"
 OFFICIAL_MUNICIPALITY_COUNT = 212  # Slovenia, 2026
@@ -277,6 +278,26 @@ def check_coverage(conn: sqlite3.Connection) -> Check:
     )
 
 
+def check_no_instructions_in_text(conn: sqlite3.Connection) -> Check:
+    """Every text value the tools can return goes through the prompt-injection rules,
+    so instructions planted in the source data fail the build instead of reaching a model."""
+    tables = [r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name")]
+    scanned, hits = 0, []
+    for table in tables:
+        columns = [c[1] for c in conn.execute(f'PRAGMA table_info("{table}")') if c[2].upper() == "TEXT"]
+        for column in columns:
+            query = f'SELECT DISTINCT "{column}" FROM "{table}" WHERE "{column}" IS NOT NULL'
+            for (value,) in conn.execute(query):
+                scanned += 1
+                if rules := match_rules(str(value)):
+                    hits.append(f"{table}.{column} = {str(value)[:60]!r} ({', '.join(rules)})")
+    return Check(
+        "No instructions in text values", "hard", not hits,
+        f"{scanned} distinct text values scanned with the prompt-injection rules; "
+        + (f"{len(hits)} matched: " + "; ".join(hits[:5]) if hits else "none matched"),
+    )
+
+
 CHECKS = [
     check_row_counts,
     check_unique_keys,
@@ -284,6 +305,7 @@ CHECKS = [
     check_transactions_have_municipality,
     check_regions,
     check_value_ranges,
+    check_no_instructions_in_text,
     check_missing_values,
     check_duplicate_rows,
     check_sparse_years,

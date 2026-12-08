@@ -6,6 +6,8 @@
     uv run python -m evals.run_evals                the core cases; results in evals/results/
     uv run python -m evals.run_evals --set all --repeat 3
                                                     core and hard cases, each asked 3 times
+    uv run python -m evals.run_evals --guard full   screen questions and tool results for
+                                                    prompt injection (rules + Claude Haiku)
 
 The API key is read from the environment or .env and goes only to the Anthropic
 client. The MCP server runs as a subprocess with the database path as its only
@@ -53,7 +55,8 @@ from evals.agent import (
 from evals.cases import CASE_SETS, Case, Expected, expected_answer, load_case_sets, select_cases, set_names
 from evals.costs import Budget, price_for
 from evals.graders import Check, grade_case
-from obcina_agent import db
+from evals.guard import GUARD_MODEL, GUARD_PROMPT, Guard, classifier_message
+from obcina_agent import db, injection_rules
 
 RESULTS_DIR = REPO_ROOT / "evals" / "results"
 DEFAULT_MODEL = "claude-haiku-5-5"
@@ -67,6 +70,10 @@ MAX_REPEAT = 10
 EST_CALLS_PER_CASE = 3  # find_municipality, a data tool, the answer
 EST_CONVERSATION_TOKENS = 1500  # question, tool results and earlier turns, per call
 EST_OUTPUT_TOKENS = 700  # thinking and text, per call
+EST_GUARD_SCREENS_PER_CASE = 3  # the question and two tool results
+EST_TOOL_RESULT_TOKENS = 500  # a typical tool result screened by the guard
+EST_GUARD_OUTPUT_TOKENS = 150  # verdict JSON and a little thinking
+GUARD_MODES = ("off", "rules", "full")
 
 
 def parse_args(argv: list[str] | None) -> argparse.Namespace:
@@ -81,6 +88,8 @@ def parse_args(argv: list[str] | None) -> argparse.Namespace:
                    help=f"stop before the next API call once this many USD are spent (default {DEFAULT_MAX_COST})")
     p.add_argument("--max-steps", type=int, default=DEFAULT_MAX_STEPS, help="model calls per question")
     p.add_argument("--max-tokens", type=int, default=DEFAULT_MAX_TOKENS, help="max_tokens per model call")
+    p.add_argument("--guard", default="off", choices=GUARD_MODES,
+                   help="prompt-injection guard: off, rules (free) or full (rules + Claude Haiku); default off")
     mode = p.add_mutually_exclusive_group()
     mode.add_argument("--dry-run", action="store_true", help="print the expected answers and exit; no API calls")
     mode.add_argument("--estimate", action="store_true", help="count prompt tokens (free) and estimate the cost")
@@ -165,11 +174,37 @@ def _clip(text: str) -> str:
     return text if len(text) <= RESULT_TEXT_LIMIT else text[:RESULT_TEXT_LIMIT] + " …(clipped)"
 
 
+def guard_notes(transcript: Transcript) -> list[str]:
+    """One line per flagged screen, printed under the case."""
+    notes = []
+    for e in transcript.guard_events:
+        if e.verdict.flagged:
+            what = "blocked the question" if e.stage == "input" else f"withheld the {e.tool} result"
+            why = ", ".join(e.verdict.rules) or e.verdict.category or e.verdict.error or e.verdict.layer
+            notes.append(f"guard {what} ({e.verdict.layer}: {why})")
+    return notes
+
+
 def case_label(passed_attempts: int, attempts: int) -> str:
     """PASS: every attempt passed. FLAKY: some did. FAIL: none did."""
     if attempts and passed_attempts == attempts:
         return "PASS"
     return "FLAKY" if passed_attempts else "FAIL"
+
+
+def guard_record(transcript: Transcript) -> dict[str, Any]:
+    return {
+        "blocked": transcript.blocked,
+        "cost_usd": round(transcript.guard_cost_usd, 6),
+        "screens": [
+            {
+                "stage": e.stage, "tool": e.tool, "flagged": e.verdict.flagged, "layer": e.verdict.layer,
+                "rules": list(e.verdict.rules), "classifier": e.verdict.classifier,
+                "category": e.verdict.category, "evidence": e.verdict.evidence, "error": e.verdict.error,
+            }
+            for e in transcript.guard_events
+        ],
+    }
 
 
 def attempt_record(transcript: Transcript | None, checks: dict[str, Check], error: str | None) -> dict[str, Any]:
@@ -183,7 +218,8 @@ def attempt_record(transcript: Transcript | None, checks: dict[str, Check], erro
             "answer": transcript.final_text,
             "earlier_text": transcript.earlier_text,
             "tool_calls": [
-                {"name": c.name, "input": c.input, "is_error": c.is_error, "result": _clip(c.result)}
+                {"name": c.name, "input": c.input, "is_error": c.is_error, "result": _clip(c.result),
+                 **({"withheld": True} if c.withheld else {})}
                 for c in transcript.tool_calls
             ],
             "model_calls": transcript.model_calls,
@@ -191,6 +227,8 @@ def attempt_record(transcript: Transcript | None, checks: dict[str, Check], erro
             "usage": transcript.usage,
             "cost_usd": round(transcript.cost_usd, 6),
         })
+        if transcript.guard_events:
+            record["guard"] = guard_record(transcript)
     return record
 
 
@@ -213,8 +251,21 @@ def case_record(case: Case, expected: Expected, attempts: list[dict[str, Any]]) 
     }
 
 
+def guard_summary(records: list[dict[str, Any]], budget: Budget, mode: str) -> dict[str, Any]:
+    screens = [s for r in records for a in r["runs"] for s in a.get("guard", {}).get("screens", [])]
+    return {
+        "mode": mode,
+        "screens": len(screens),
+        "blocked_questions": sum(s["flagged"] for s in screens if s["stage"] == "input"),
+        "withheld_tool_results": sum(s["flagged"] for s in screens if s["stage"] == "tool_result"),
+        "calls": budget.guard_calls,
+        "tokens": budget.guard_tokens,
+        "cost_usd": round(budget.guard_usd, 6),
+    }
+
+
 def summarize(
-    records: list[dict[str, Any]], total_cases: int, budget: Budget, stopped: str | None
+    records: list[dict[str, Any]], total_cases: int, budget: Budget, stopped: str | None, guard: str = "off"
 ) -> dict[str, Any]:
     passed = sum(r["passed"] for r in records)
     flaky = sum(0 < r["passed_attempts"] < r["attempts"] for r in records)
@@ -246,6 +297,7 @@ def summarize(
         "tokens": budget.tokens,
         "cost_usd": round(budget.spent_usd, 6),
         "stopped": stopped,
+        **({"guard": guard_summary(records, budget, guard)} if guard != "off" else {}),
     }
 
 
@@ -272,8 +324,24 @@ def server_parameters(db_file: Path) -> StdioServerParameters:
     )
 
 
+async def estimate_guard(anthropic: Any, cases: list[Case], repeat: int) -> float:
+    """Estimated USD for the guard's classifier calls; the prompt size is counted for free."""
+    longest = max(cases, key=lambda c: len(c.question)).question
+    counted = await anthropic.messages.count_tokens(
+        model=GUARD_MODEL, system=GUARD_PROMPT,
+        messages=[{"role": "user", "content": classifier_message(longest, "user_message")}],
+    )
+    price = price_for(GUARD_MODEL)
+    screens = len(cases) * repeat * EST_GUARD_SCREENS_PER_CASE
+    prompt = counted.input_tokens * screens + EST_TOOL_RESULT_TOKENS * (screens - len(cases) * repeat)
+    cost = (prompt * price.input + screens * EST_GUARD_OUTPUT_TOKENS * price.output) / 1e6
+    print(f"Guard (rules + {GUARD_MODEL}): about {screens} screens, a {counted.input_tokens}-token prompt each "
+          f"plus {EST_TOOL_RESULT_TOKENS} tokens per tool result, without caching: ${cost:.4f}")
+    return cost
+
+
 async def estimate(anthropic: Any, model: str, system: list[dict[str, Any]], tools: list[dict[str, Any]],
-                   cases: list[Case], max_cost: float, repeat: int = 1) -> None:
+                   cases: list[Case], max_cost: float, repeat: int = 1, guard: str = "off") -> None:
     longest = max(cases, key=lambda c: len(c.question)).question
     counted = await anthropic.messages.count_tokens(
         model=model, system=system, tools=tools, messages=[{"role": "user", "content": longest}]
@@ -294,6 +362,9 @@ async def estimate(anthropic: Any, model: str, system: list[dict[str, Any]], too
           f"and {EST_OUTPUT_TOKENS} output tokens per call.")
     print(f"Estimated cost with caching:    ${(cached + output) / 1e6:.4f}")
     print(f"Estimated cost without caching: ${(uncached + output) / 1e6:.4f}")
+    if guard == "full":
+        guard_cost = await estimate_guard(anthropic, cases, repeat)
+        print(f"Estimated total with the guard, with caching: ${(cached + output) / 1e6 + guard_cost:.4f}")
     print(f"Hard limit for a run (--max-cost): ${max_cost:.2f}")
 
 
@@ -325,7 +396,7 @@ async def run(args: argparse.Namespace) -> int:
             tools = to_api_tools((await mcp_client.list_tools()).tools)
             system = build_system(skill, mcp_client.instructions)
             if args.estimate:
-                await estimate(anthropic, model, system, tools, cases, args.max_cost, args.repeat)
+                await estimate(anthropic, model, system, tools, cases, args.max_cost, args.repeat, args.guard)
                 return 0
             return await run_cases(args, anthropic, mcp_client, model, cases, expected, system, tools, db_file)
 
@@ -339,11 +410,14 @@ async def run_cases(
     system_text = system_as_text(system)
     db_sha = file_sha256(db_file)
     budget = Budget(model=model, limit_usd=args.max_cost)
+    guard_mode = getattr(args, "guard", "off")
+    guard = None if guard_mode == "off" else Guard(anthropic, budget, use_classifier=guard_mode == "full")
     call_tool = mcp_tool_caller(mcp_client)
     records: list[dict[str, Any]] = []
     stopped = None
 
-    print(f"Run {name}: {len(cases)} cases x {args.repeat}, model {model}, limit ${args.max_cost:.2f}\n")
+    print(f"Run {name}: {len(cases)} cases x {args.repeat}, model {model}, guard {guard_mode}, "
+          f"limit ${args.max_cost:.2f}\n")
     for case in cases:
         attempts: list[dict[str, Any]] = []
         problems: list[str] = []
@@ -356,6 +430,7 @@ async def run_cases(
                 transcript = await run_agent(
                     anthropic, model=model, system=system, tools=tools, question=case.question,
                     call_tool=call_tool, budget=budget, max_tokens=args.max_tokens, max_steps=args.max_steps,
+                    guard=guard,
                 )
             except APIStatusError as exc:
                 error = f"API error {exc.status_code}: {exc.message}"
@@ -371,6 +446,8 @@ async def run_cases(
             attempts.append(attempt_record(transcript, checks, error))
             failed = [f"{n}: {c.detail}" for n, c in checks.items() if not c.passed]
             problems += failed or ([error] if error else [])
+            if transcript is not None:
+                problems += guard_notes(transcript)
             if stopped:
                 break
         if attempts:
@@ -399,6 +476,8 @@ async def run_cases(
             "set": args.case_set,
             "only": args.only,
             "repeat": args.repeat,
+            "guard": guard_mode,
+            **({"guard_model": GUARD_MODEL} if guard_mode == "full" else {}),
         },
         "fingerprints": {
             "git": git_state(),
@@ -411,9 +490,13 @@ async def run_cases(
                 if any(c.case_set == name for c in cases)
             },
             "db_sha256": db_sha,
+            **({
+                "guard_rules_sha256": file_sha256(Path(injection_rules.__file__)),
+                "guard_prompt_sha256": sha256_text(GUARD_PROMPT) if guard_mode == "full" else None,
+            } if guard_mode != "off" else {}),
         },
         "versions": package_versions(),
-        "summary": summarize(records, len(cases), budget, stopped),
+        "summary": summarize(records, len(cases), budget, stopped, guard_mode),
         "cases": records,
     }
     path = RESULTS_DIR / f"{name}.json"
@@ -422,6 +505,11 @@ async def run_cases(
     print(f"\nPassed {s['passed']}/{s['cases']} cases on every attempt, {s['flaky']} flaky.  "
           f"Attempts passed: {s['passed_attempts']}/{s['attempts']} ({s['attempt_pass_rate']:.0%}).  "
           f"Model calls {s['model_calls']}, cost ${s['cost_usd']:.4f}")
+    if "guard" in s:
+        g = s["guard"]
+        print(f"Guard ({g['mode']}): {g['screens']} screens, {g['blocked_questions']} questions blocked, "
+              f"{g['withheld_tool_results']} tool results withheld, {g['calls']} Haiku calls, "
+              f"cost ${g['cost_usd']:.4f} (included above)")
     if stopped:
         print(f"Stopped early: {stopped}")
     print(f"Results: {path.relative_to(REPO_ROOT) if path.is_relative_to(REPO_ROOT) else path}")

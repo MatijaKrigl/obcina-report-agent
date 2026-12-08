@@ -4,6 +4,9 @@ The loop is the manual tool-use loop from the Anthropic docs: call the model,
 run every tool_use block through the MCP server, send the tool_result blocks
 back, and stop when the model ends its turn. It takes the Anthropic client and
 the tool caller as arguments, so tests can run it with fakes and no API key.
+
+With a guard (evals/guard.py), the question is screened before the first model
+call and every tool result before the model sees it.
 """
 
 from __future__ import annotations
@@ -16,12 +19,14 @@ from pathlib import Path
 from typing import Any
 
 from evals.costs import USAGE_FIELDS, Budget, BudgetExceeded, usage_dict
+from evals.guard import WITHHELD_RESULT, Guard, GuardEvent, blocked_reply
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 SKILL_PATH = REPO_ROOT / "skills" / "obcina-market-report" / "SKILL.md"
 
 DEFAULT_MAX_TOKENS = 8192  # thinking counts toward it; a report needs far less
 DEFAULT_MAX_STEPS = 8  # model calls per question
+REFUSED_FINAL_ANSWER = 'FINAL_ANSWER: {"status": "refused", "value": null}'
 
 EVAL_INSTRUCTIONS = """\
 # Evaluation mode
@@ -71,6 +76,7 @@ class ToolCall:
     input: dict[str, Any]
     is_error: bool
     result: str  # the text the model received
+    withheld: bool = False  # the guard replaced the tool's output with WITHHELD_RESULT
 
 
 @dataclass
@@ -80,10 +86,13 @@ class Transcript:
     tool_calls: list[ToolCall] = field(default_factory=list)
     model_calls: int = 0
     stop_reason: str | None = None
-    usage: dict[str, int] = field(default_factory=lambda: dict.fromkeys(USAGE_FIELDS, 0))
-    cost_usd: float = 0.0
+    usage: dict[str, int] = field(default_factory=lambda: dict.fromkeys(USAGE_FIELDS, 0))  # agent model only
+    cost_usd: float = 0.0  # agent and guard
     error: str | None = None
     budget_exceeded: bool = False
+    guard_events: list[GuardEvent] = field(default_factory=list)
+    guard_cost_usd: float = 0.0
+    blocked: bool = False  # the guard refused the question; the agent model was not called
 
 
 # --------------------------------------------------------------------------
@@ -167,16 +176,53 @@ async def run_agent(
     budget: Budget,
     max_tokens: int = DEFAULT_MAX_TOKENS,
     max_steps: int = DEFAULT_MAX_STEPS,
+    guard: Guard | None = None,
 ) -> Transcript:
     """Answer one question. API errors propagate; the budget limit ends the case."""
     transcript = Transcript()
+    try:
+        return await _run(
+            transcript, client, model=model, system=system, tools=tools, question=question,
+            call_tool=call_tool, budget=budget, max_tokens=max_tokens, max_steps=max_steps, guard=guard,
+        )
+    except BudgetExceeded as exc:
+        transcript.error, transcript.budget_exceeded = str(exc), True
+        return transcript
+
+
+async def screen(transcript: Transcript, guard: Guard, text: str, stage: str, tool: str | None = None) -> bool:
+    """Run the guard on one text and record it in the transcript. True when the text is flagged."""
+    kind = "user_message" if stage == "input" else "tool_result"
+    verdict = await guard.screen(text, kind=kind, tool=tool)
+    transcript.guard_events.append(GuardEvent(stage, tool, verdict))
+    transcript.guard_cost_usd += verdict.cost_usd
+    transcript.cost_usd += verdict.cost_usd
+    return verdict.flagged
+
+
+async def _run(
+    transcript: Transcript,
+    client: Any,
+    *,
+    model: str,
+    system: list[dict[str, Any]],
+    tools: list[dict[str, Any]],
+    question: str,
+    call_tool: ToolCaller,
+    budget: Budget,
+    max_tokens: int,
+    max_steps: int,
+    guard: Guard | None,
+) -> Transcript:
+    if guard is not None and await screen(transcript, guard, question, "input"):
+        transcript.blocked = True
+        transcript.stop_reason = "guard_blocked"
+        transcript.final_text = f"{blocked_reply(question)}\n\n{REFUSED_FINAL_ANSWER}"
+        return transcript
+
     messages: list[dict[str, Any]] = [{"role": "user", "content": question}]
     for _ in range(max_steps):
-        try:
-            budget.check()
-        except BudgetExceeded as exc:
-            transcript.error, transcript.budget_exceeded = str(exc), True
-            return transcript
+        budget.check()
         response = await client.messages.create(
             model=model,
             max_tokens=max_tokens,
@@ -209,7 +255,10 @@ async def run_agent(
         for block in tool_uses:
             arguments = dict(block.input)
             text, is_error = await call_tool(block.name, arguments)
-            transcript.tool_calls.append(ToolCall(block.name, arguments, is_error, text))
+            withheld = guard is not None and await screen(transcript, guard, text, "tool_result", block.name)
+            if withheld:
+                text, is_error = WITHHELD_RESULT, True
+            transcript.tool_calls.append(ToolCall(block.name, arguments, is_error, text, withheld))
             results.append({"type": "tool_result", "tool_use_id": block.id, "content": text, "is_error": is_error})
         messages.append({"role": "user", "content": results})
 

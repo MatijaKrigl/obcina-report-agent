@@ -64,13 +64,20 @@ def cost_usd(model: str, usage: dict[str, int]) -> float:
 
 @dataclass
 class Budget:
-    """Spending so far in a run. check() is called before every API call."""
+    """Spending so far in a run. check() is called before every API call.
+
+    spent_usd is everything, so --max-cost covers the guard too. calls and tokens
+    count the agent's own model calls; the guard's are counted separately.
+    """
 
     model: str
     limit_usd: float
     spent_usd: float = 0.0
     tokens: dict[str, int] = field(default_factory=lambda: dict.fromkeys(USAGE_FIELDS, 0))
     calls: int = 0
+    guard_usd: float = 0.0
+    guard_tokens: dict[str, int] = field(default_factory=lambda: dict.fromkeys(USAGE_FIELDS, 0))
+    guard_calls: int = 0
 
     def __post_init__(self) -> None:
         price_for(self.model)  # fail before the first call, not after it
@@ -81,10 +88,17 @@ class Budget:
                 f"spent ${self.spent_usd:.4f} of the ${self.limit_usd:.2f} limit (--max-cost)"
             )
 
-    def charge(self, usage: dict[str, int]) -> float:
-        cost = cost_usd(self.model, usage)
+    def charge(self, usage: dict[str, int], model: str | None = None, purpose: str = "agent") -> float:
+        """Add one API call. model defaults to the run's model; purpose is "agent" or "guard"."""
+        cost = cost_usd(model or self.model, usage)
         self.spent_usd += cost
-        self.calls += 1
+        if purpose == "guard":
+            self.guard_usd += cost
+            self.guard_calls += 1
+            tokens = self.guard_tokens
+        else:
+            self.calls += 1
+            tokens = self.tokens
         for name in USAGE_FIELDS:
-            self.tokens[name] += usage[name]
+            tokens[name] += usage[name]
         return cost
