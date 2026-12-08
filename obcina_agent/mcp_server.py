@@ -84,8 +84,9 @@ def get_municipality_profile(
     to_year: ToYear = db.LAST_YEAR,
 ) -> db.MunicipalityProfile:
     """Key figures for one municipality: apartment sales, average price per m2,
-    average area, gross and net salary, affordability ratio, reliability, region and
-    distances to services.
+    average area, gross and net salary, affordability ratio, reliability, distances
+    to services, and how it compares with its region (regional average price,
+    difference in percent and price rank in the region).
 
     Defaults to 2021-2025, the period with enough data. If the name matches more
     than one municipality, it fails with the candidates: then ask the user which one

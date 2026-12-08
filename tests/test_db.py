@@ -99,6 +99,30 @@ def test_profile_matches_summary_view(ro: sqlite3.Connection) -> None:
     assert profile.accessibility.median_distance_m["grocery"] is not None
 
 
+def test_region_context_matches_ranking_and_sql(ro: sqlite3.Connection) -> None:
+    context = db.municipality_profile(ro, "Celje").region_context
+    assert context is not None and context.region == "Savinjska"
+    ranking = db.rank_municipalities(ro, "avg_price_per_m2", "desc", limit=20,
+                                     min_apartment_sales=db.REGION_RANK_MIN_SALES, region="Savinjska")
+    position = next(r.rank for r in ranking.rows if r.municipality == "Celje")
+    assert context.price_rank_in_region == position
+    assert context.ranked_municipalities == ranking.eligible_municipalities
+    n, avg = ro.execute(
+        "SELECT COUNT(*), AVG(t.price_per_m2) FROM transactions t "
+        "JOIN municipalities m USING (municipality_id) JOIN regions r USING (region_id) "
+        "WHERE r.name = 'Savinjska' AND t.property_type = 'stanovanje' AND t.sale_year BETWEEN 2021 AND 2025"
+    ).fetchone()
+    assert context.region_apartment_sales == n
+    assert context.region_avg_price_per_m2 == round(avg, 2)
+
+
+def test_region_context_without_enough_sales(ro: sqlite3.Connection) -> None:
+    context = db.municipality_profile(ro, "Mirna Peč").region_context
+    assert context is not None
+    assert context.price_rank_in_region is None and context.price_vs_region_pct is None
+    assert context.ranked_municipalities > 0
+
+
 def test_profile_with_custom_years(ro: sqlite3.Connection) -> None:
     profile = db.municipality_profile(ro, "Kamnik", 2023, 2023)
     expected = ro.execute(

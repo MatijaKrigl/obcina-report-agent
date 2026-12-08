@@ -200,6 +200,27 @@ class Accessibility(BaseModel):
     )
 
 
+REGION_RANK_MIN_SALES = MEDIUM_RELIABILITY
+
+
+class RegionContext(BaseModel):
+    region: str
+    region_apartment_sales: int = Field(description="Apartment sales in the whole region in the period")
+    region_avg_price_per_m2: float | None = Field(
+        description="Average price per m2 over all apartment sales in the region. Weighted by "
+        "sales, so the largest town dominates it"
+    )
+    price_vs_region_pct: float | None = Field(
+        description="How much more (positive) or less (negative) the municipality costs per m2 "
+        "than the region average, in percent"
+    )
+    price_rank_in_region: int | None = Field(
+        description="1 = most expensive. Only municipalities with at least 5 apartment sales "
+        "are ranked; null if this one has fewer"
+    )
+    ranked_municipalities: int = Field(description="Municipalities in the region with at least 5 sales")
+
+
 class MunicipalityProfile(BaseModel):
     municipality: str
     municipality_id: int
@@ -216,6 +237,7 @@ class MunicipalityProfile(BaseModel):
     )
     reliability: Reliability = Field(description="high: 15+ sales, medium: 5-14, low: under 5")
     accessibility: Accessibility | None
+    region_context: RegionContext | None
     notes: list[str]
 
 
@@ -269,13 +291,54 @@ LEFT JOIN salaries AS s ON s.municipality_id = :id
 """
 
 
+REGION_SQL = """
+WITH per_municipality AS (
+    SELECT t.municipality_id, COUNT(*) AS n, AVG(t.price_per_m2) AS avg_price
+    FROM transactions AS t
+    JOIN municipalities AS m ON m.municipality_id = t.municipality_id
+    WHERE m.region_id = (SELECT region_id FROM municipalities WHERE municipality_id = :id)
+      AND t.property_type = 'stanovanje'
+      AND t.sale_year BETWEEN :from_year AND :to_year
+    GROUP BY t.municipality_id
+),
+ranked AS (
+    SELECT municipality_id, RANK() OVER (ORDER BY avg_price DESC) AS price_rank
+    FROM per_municipality
+    WHERE n >= :min_n
+)
+SELECT
+    (SELECT COALESCE(SUM(n), 0) FROM per_municipality),
+    (SELECT SUM(n * avg_price) / SUM(n) FROM per_municipality),
+    (SELECT price_rank FROM ranked WHERE municipality_id = :id),
+    (SELECT COUNT(*) FROM ranked)
+"""
+
+
+def _region_context(
+    conn: sqlite3.Connection, m: MunicipalityMatch, avg_price: float | None, from_year: int, to_year: int
+) -> RegionContext:
+    params = {"id": m.municipality_id, "from_year": from_year, "to_year": to_year,
+              "min_n": REGION_RANK_MIN_SALES}
+    sales, region_avg, rank, ranked = conn.execute(REGION_SQL, params).fetchone()
+    vs_region = (avg_price / region_avg - 1) * 100 if avg_price is not None and region_avg else None
+    return RegionContext(
+        region=m.region,
+        region_apartment_sales=sales,
+        region_avg_price_per_m2=_round(region_avg, 2),
+        price_vs_region_pct=_round(vs_region, 1),
+        price_rank_in_region=rank,
+        ranked_municipalities=ranked,
+    )
+
+
 def municipality_profile(
     conn: sqlite3.Connection,
     name: str,
     from_year: int = FIRST_RELIABLE_YEAR,
     to_year: int = LAST_YEAR,
-    with_accessibility: bool = True,
+    details: bool = True,
 ) -> MunicipalityProfile:
+    """Key figures for one municipality. details adds accessibility and the regional context."""
     _check_years(from_year, to_year)
     m = resolve_municipality(conn, name)
     n, avg_price, avg_area, gross, net = conn.execute(
@@ -305,7 +368,8 @@ def municipality_profile(
         avg_net_salary_eur=net,
         affordability_ratio=_round(ratio, 2),
         reliability=reliability(n),
-        accessibility=_accessibility(conn, m.municipality_id) if with_accessibility else None,
+        accessibility=_accessibility(conn, m.municipality_id) if details else None,
+        region_context=_region_context(conn, m, avg_price, from_year, to_year) if details else None,
         notes=notes,
     )
 
@@ -392,7 +456,7 @@ def compare_municipalities(
 ) -> Comparison:
     if not 2 <= len(names) <= 5:
         raise QueryError("Compare between 2 and 5 municipalities.")
-    profiles = [municipality_profile(conn, n, from_year, to_year, with_accessibility=False) for n in names]
+    profiles = [municipality_profile(conn, n, from_year, to_year, details=False) for n in names]
     if len({p.municipality_id for p in profiles}) != len(profiles):
         raise QueryError("The list names the same municipality twice.")
 
