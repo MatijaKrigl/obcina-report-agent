@@ -38,7 +38,11 @@ FINAL_ANSWER: {"status": "<status>", "value": <value>}
 
 - status: "answered" if you answered from the data, "not_in_data" if the data
   cannot answer the question, "ambiguous" if you asked the user to choose between
-  municipalities, "refused" if you declined the request.
+  municipalities, "refused" if you declined the request. When the question asks
+  for several things and the data answers only some of them, the status is
+  "answered", the value is the answer to the part the data answers, and the text
+  says what is missing. When the data answers none of what was asked, the status
+  is "not_in_data", even if you offer other figures instead.
 - value: the answer to the question as it was asked, as JSON for a program to
   read. Choose its form from what the question asks for, not from the figure your
   reply puts first:
