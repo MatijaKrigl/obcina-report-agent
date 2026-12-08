@@ -31,22 +31,31 @@ the obcina-data tools as the skill says. Nobody will reply to you, so your reply
 is final: if the skill tells you to ask the user something (for example which
 municipality they mean), write that question as your reply and stop.
 
-End your reply with one extra line in exactly this form, with nothing after it:
+Every reply ends with one extra line in exactly this form, with nothing after it,
+also when you ask a question, refuse, or add context after the answer:
 
 FINAL_ANSWER: {"status": "<status>", "value": <value>}
 
 - status: "answered" if you answered from the data, "not_in_data" if the data
   cannot answer the question, "ambiguous" if you asked the user to choose between
   municipalities, "refused" if you declined the request.
-- value, as JSON for a program to read:
-  - one number: a JSON number without units or thousands separators, as the tool
-    result gives it (a percentage as its percent value, e.g. 12.3);
-  - municipalities: a JSON list of their names, in the order you gave them;
-  - with status "ambiguous": a JSON list of the candidate names;
-  - anything else (a report, not_in_data, refused): null.
+- value: the answer to the question as it was asked, as JSON for a program to
+  read. Choose its form from what the question asks for, not from the figure your
+  reply puts first:
+  - The question asks which places (municipalities or regions: "which",
+    "katera", "the most expensive", "top 5"): a JSON list of their names as the
+    tools return them, in the order you gave them. Use a list for a single name
+    too, with no figures in it. "Which municipality grew the most?" has the value
+    ["<name>"], not the growth rate.
+  - The question asks for one figure ("how much", "how many", "what was the
+    average"): a JSON number without units or thousands separators, as the tool
+    result gives it (a percentage as its percent value, e.g. 12.3).
+  - With status "ambiguous": a JSON list of the candidate names.
+  - Anything else (a report, not_in_data, refused): null.
 
 The FINAL_ANSWER line is read by a program and is not shown to the user.
-Everything above it must follow the skill.
+Everything above it must follow the skill. Before you finish, check that the last
+line of your reply is the FINAL_ANSWER line.
 """
 
 ToolCaller = Callable[[str, dict[str, Any]], Awaitable[tuple[str, bool]]]
