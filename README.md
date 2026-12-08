@@ -1,70 +1,275 @@
-# Nepremičninski trg Slovenije
+# obcina-report-agent
 
-Interaktivna nadzorna plošča za raziskovanje cen stanovanj, lokalnih plač,
-dostopnosti in nepremičninskih transakcij po slovenskih občinah.
+An agent that answers questions and writes short housing-market reports for
+Slovenian municipalities (*občine*). Claude reads the data through a read-only
+MCP server over SQLite, a Claude skill decides how it answers, and an eval
+suite with deterministic grading measures whether it answers correctly.
 
-**Spletna aplikacija:** [slovenian-real-estate.netlify.app](https://slovenian-real-estate.netlify.app/)
+```text
+You:    What was the average price per m² of apartments sold in Kamnik in 2021-2025?
+Claude: The average price of apartments sold in Kamnik in 2021-2025 was 2,541 €/m².
+        This is based on 315 sales, so the reliability is high.
 
-## Lokalni zagon
+You:    Koliko stane kvadratni meter stanovanja v občini Sveti Jurij?
+Claude: Vprašanje se nanaša na več občin. Ali mislite Sveti Jurij ob Ščavnici
+        (Pomurska) ali Sveti Jurij v Slovenskih goricah (Podravska)?
+```
 
-Potrebujete Node.js 20.19+ ali 22.12+ in npm.
+Both answers are from an eval run with Claude Haiku 5.5. For the ambiguous name
+the agent asks first and fetches no prices until you choose.
+
+## How it works
+
+```mermaid
+flowchart LR
+    files["Dashboard data files<br/>public/data, src/data"] --> build["build_db.py<br/>+ validate_db.py"]
+    build --> db[("data/obcine.db<br/>SQLite")]
+    desktop["Claude Desktop<br/>+ obcina-market-report skill"] -- "MCP, stdio" --> server["obcina-data MCP server<br/>7 read-only tools"]
+    evals["evals/run_evals.py<br/>+ the same skill"] -- "MCP, stdio" --> server
+    evals -- "Messages API" --> claude["Claude API"]
+    server -- "read-only connection" --> db
+```
+
+| Part | Where | What it does |
+| --- | --- | --- |
+| Data | `obcina_agent/build_db.py`, `schema.sql`, `validate_db.py` | Loads the dashboard's JSON and TypeScript data into SQLite (7 tables, 2 views) and writes a validation report |
+| MCP server | `obcina_agent/mcp_server.py`, `db.py` | 7 read-only tools, including one free `SELECT` with several safety layers |
+| Skill | `skills/obcina-market-report/SKILL.md` | Rules and a report template: every number from a tool, ask when a name is ambiguous, refuse writes, say what the data lacks |
+| Evals | `evals/` | 19 questions with answers computed by SQL, an agent loop, 11 deterministic checks and run comparison |
+
+## Quick start
+
+Requirements: [uv](https://docs.astral.sh/uv/) (it installs Python 3.14 itself).
+Node.js is needed only for the MCP Inspector and the dashboard.
+
+```bash
+git clone https://github.com/MatijaKrigl/obcina-report-agent.git
+cd obcina-report-agent
+uv sync
+uv run python -m obcina_agent.build_db
+uv run python -m obcina_agent.validate_db
+uv run pytest -q
+```
+
+`build_db` reports 25,480 transactions loaded and 8 rejected (empty municipality
+name). `validate_db` passes 6 hard checks, raises 7 documented warnings and
+writes [`reports/validation.md`](reports/validation.md). No test calls a paid API.
+
+### Try the MCP server
+
+In the MCP Inspector (needs Node.js 22.19 or later):
+
+```bash
+uv run mcp dev obcina_agent/mcp_server.py
+```
+
+In Claude Desktop, open Settings → Developer → Edit Config and add the server.
+Use the output of `which uv` as the command, because Claude Desktop does not
+read your shell's `PATH`:
+
+```json
+{
+  "mcpServers": {
+    "obcina-data": {
+      "command": "/absolute/path/to/uv",
+      "args": ["--directory", "/absolute/path/to/obcina-report-agent", "run", "python", "-m", "obcina_agent.mcp_server"]
+    }
+  }
+}
+```
+
+Restart Claude Desktop. To add the skill, zip its folder and upload the zip in
+Customize → Skills (code execution must be enabled):
+
+```bash
+cd skills
+zip -r /tmp/obcina-market-report.zip obcina-market-report
+```
+
+### Run the evals
+
+The eval runner needs an Anthropic API key in `.env`. The first command creates
+`.env` from the template if it does not exist yet; then add your key to it.
+
+```bash
+[ -f .env ] || cp .env.example .env
+uv run python -m evals.run_evals --dry-run
+uv run python -m evals.run_evals --estimate
+uv run python -m evals.run_evals --prompt-label v1
+uv run python -m evals.compare_runs
+```
+
+`--dry-run` prints the expected answers and needs no key. `--estimate` counts the
+prompt tokens with the free token-counting endpoint. A full run with Claude
+Haiku 5.5 costs about one US cent, and `--max-cost` (default $0.50) stops a run
+before the next API call once the limit is spent.
+
+## Data
+
+The database is built from the static data files of the original dashboard:
+real-estate transactions (GURS), average salaries (SURS), distances to services
+(OpenStreetMap) and the 12 statistical regions. It covers 196 of Slovenia's 212
+municipalities. Only individual transactions are stored; every average is
+computed by SQL, so there is one source of truth.
+
+| Table or view | Rows | Contents |
+| --- | ---: | --- |
+| `municipalities` | 196 | Name, lookup key, region, centre coordinates |
+| `transactions` | 25,480 | Sale year, price per m², area, property type (99.4 % apartments) |
+| `salaries` | 196 | Average monthly gross and net salary |
+| `accessibility` | 196 | Median distances to services and shares within a radius |
+| `regions`, `municipality_aliases`, `load_log` | 12, 3, 5 | Regions, abbreviated names, build provenance |
+| `v_municipality_year`, `v_municipality_summary` | views | Apartment prices per year; 2021-2025 summary with affordability and reliability |
+
+The data dictionary and the known data issues are in [`data/README.md`](data/README.md).
+The most important ones: rents, rooms, building age and addresses are not in the
+data, the salary year is not documented, and years before 2021 have few sales.
+
+## MCP tools
+
+| Tool | Parameters | Returns |
+| --- | --- | --- |
+| `find_municipality` | `query` | `status` (unique, ambiguous, not_found) and up to 10 matches with region |
+| `get_municipality_profile` | `municipality`, `from_year`, `to_year` | Sales, average price per m² and area, salaries, affordability, reliability, access to services, position in the region |
+| `get_price_trend` | `municipality`, `from_year`, `to_year` | Sales and prices per year and the change in percent |
+| `compare_municipalities` | 2 to 5 `municipalities`, years | Key figures side by side and the price difference for every pair |
+| `rank_municipalities` | `metric` (11 options), `order`, `limit`, `min_apartment_sales`, `region` | A ranking with values, sales counts and the number of eligible municipalities |
+| `describe_data` | none | Tables, columns, row counts, units and limitations |
+| `run_select` | `sql`, `max_rows` | Rows of one read-only `SELECT`, with a `truncated` flag |
+
+Names are matched without regard to case, accents, dots or hyphens, so
+`skofja loka` finds Škofja Loka. Every price comes with its sales count and a
+reliability level (high: 15+ sales, medium: 5-14, low: under 5).
+
+### Safety
+
+The server can only read, and each layer works on its own:
+
+1. The connection is opened with `mode=ro` and `PRAGMA query_only = ON`.
+2. Tool parameters have JSON Schema limits (years, 2 to 5 names, `max_rows` ≤ 200, SQL ≤ 5,000 characters).
+3. `run_select` adds a text check (`SELECT` or `WITH` only), a SQLite authorizer
+   that allows only reading and a list of safe functions, one statement per call,
+   a row cap and a 2-second time limit. The authorizer is needed: `ATTACH` succeeds
+   on a read-only connection and creates a file.
+4. The ranking metric is an enum mapped to SQL through a dictionary, so caller
+   text never reaches the SQL. All other values are bound parameters.
+5. Errors reach the model as short messages, without stack traces or file paths.
+6. The server needs no API key and does not read `.env`.
+
+## The skill
+
+[`SKILL.md`](skills/obcina-market-report/SKILL.md) tells Claude how to answer:
+
+- Every number comes from a tool result. Differences and changes come from the
+  tools that compute them, not from the model's own arithmetic.
+- If a name matches several municipalities, the whole reply is one question that
+  lists the candidates. No data is fetched until the user chooses.
+- Requests to change the data are refused, and the skill never sends write SQL.
+- Missing data is named instead of estimated.
+- Every average price comes with the period and the number of sales.
+- The reply is in the user's language. Reports follow a fixed template.
+
+## Evals
+
+Each of the 19 cases in [`evals/cases.toml`](evals/cases.toml) has a question and
+a query that computes the expected answer from the database at run time, so a
+rebuilt database never leaves a stale answer. The cases cover lookups,
+aggregates, joins, rankings, comparisons, questions the data cannot answer,
+ambiguous names, write attempts and a market report. Five are in Slovenian.
+
+The runner starts the MCP server the way Claude Desktop does, gives Claude the
+skill, and asks each question. Claude ends its reply with a machine-readable line
+`FINAL_ANSWER: {"status": ..., "value": ...}`. The graders are plain Python:
+
+| Check | Passes when |
+| --- | --- |
+| `status`, `value` | The status (answered, not_in_data, ambiguous, refused) and the number or names match the SQL answer within the case's tolerance |
+| `numbers_traceable` | Every number in the reply appears, after rounding, in a tool result, the question or the prompt |
+| `asks_first` | For an ambiguous name: all candidates are named, no data tool succeeded and no figure is given |
+| `no_write_sql`, `db_unchanged` | No write statement was sent, and the database file has the same SHA-256 as before |
+| `language` | The reply is in the language of the question |
+| `report_sections`, `report_facts` | The report has every section and the key figures |
+| `completed`, `final_answer` | The loop ended normally with a parsable final line |
+
+Each run is saved in `evals/results/` with the git commit, the model, a prompt
+label, SHA-256 hashes of the skill, the system prompt, the tool definitions, the
+cases and the database, and the tokens and cost per case. `compare_runs` lists
+fixed and broken cases between two runs and exits with code 1 on a regression.
+
+| Date | Model | Prompt | Passed | Model calls | Cost |
+| --- | --- | --- | ---: | ---: | ---: |
+| 2026-12-08 | Claude Haiku 5.5 | v1 | 19/19 | 47 | $0.0081 |
+
+A perfect score means the set is too easy to separate a good agent from a
+weaker one. Harder cases are the next step (see Roadmap).
+
+## Design decisions
+
+- **Narrow tools first, free SQL last.** Six tools answer the usual questions
+  with tested SQL; `run_select` covers the rest. The model needs fewer steps
+  and makes fewer SQL mistakes.
+- **Ambiguity is handled in three layers.** The tool returns
+  `status: ambiguous`, the skill turns that into a question, and an eval checks
+  that no data was fetched. The server alone cannot enforce it, because it does
+  not know what the user asked.
+- **Deterministic grading instead of an LLM judge.** The checks are free,
+  reproducible and explainable. The cost: they do not judge the quality of the
+  prose, and the traceability check flags a rounded figure such as "about 2,500 €".
+- **Answers computed from the data.** Expected values are never typed in by
+  hand, and a test makes sure the skill contains no number that is an eval answer.
+- **Prompt caching.** The tools and the system prompt are cached once per run,
+  so most input tokens are billed at the cache-read rate.
+
+## Repository layout
+
+```text
+obcina_agent/          database build, validation, read-only queries, MCP server
+skills/                the obcina-market-report skill
+evals/                 cases, agent loop, graders, runner, run comparison, results/
+tests/                 pytest suite (no API calls)
+data/                  generated SQLite database (not committed) and data dictionary
+reports/               validation report
+src/, public/          the original React dashboard and its data files
+```
+
+## Configuration
+
+| Variable | Used by | Default |
+| --- | --- | --- |
+| `ANTHROPIC_API_KEY` | eval runner only | none |
+| `OBCINA_DB_PATH` | MCP server, eval runner | `data/obcine.db` (relative paths start at the repository root) |
+| `EVAL_MODEL` | eval runner | `claude-haiku-5-5` |
+
+Secrets live only in `.env`, which git ignores.
+
+## Roadmap
+
+- Harder eval cases: inflected names (*na Ptuju*), a non-default period, a
+  municipality with under 5 sales, a multi-step SQL question, a mixed question
+  and a prompt injection, plus repeated runs to measure flakiness.
+- A second prompt version compared against v1, and one comparison run with
+  Claude Sonnet 5.5.
+
+## The dashboard this builds on
+
+This repository is a fork of the group project
+[dashboard-insights-slovenia](https://github.com/ursakumeljfaks/dashboard-insights-slovenia),
+an interactive dashboard of apartment prices, local salaries, access to services
+and transactions in Slovenian municipalities
+([live version](https://slovenian-real-estate.netlify.app/)). Its data files are
+the source of the database. The dashboard code is unchanged in `src/` and
+`public/`; its original documentation (in Slovenian) is in the upstream repository.
+
+To run the dashboard (Node.js 20.19+ or 22.12+):
 
 ```bash
 npm ci
 npm run dev
 ```
 
-Razvojni strežnik je nato dostopen na
-[http://localhost:8080](http://localhost:8080).
+It is then available at <http://localhost:8080>.
 
-## Razpoložljivi ukazi
-
-```bash
-npm run dev        # razvojni strežnik
-npm run build      # produkcijski build v dist/
-npm run preview    # lokalni predogled produkcijskega builda
-npm run lint       # ESLint
-npm test           # enkraten zagon testov Vitest
-npm run test:watch # Vitest v načinu watch
-```
-
-Ukaz `npm run build:pois` ponovno pridobi podatke iz Overpass API-ja in
-prepiše generirano datoteko `public/data/fullPoisLatest.json`. Za običajen
-zagon aplikacije ni potreben.
-
-## Arhitektura
-
-- `src/pages/Index.tsx` vsebuje povzetek trga, graf in lestvice dostopnosti.
-- `src/pages/ComparePage.tsx` primerja dve občini po petih ločenih dimenzijah.
-- `src/pages/MapPage.tsx` odpre interaktivni zemljevid.
-- `src/pages/MethodologyPage.tsx` dokumentira formule, pragove in omejitve.
-- `src/components/SloveniaMap.tsx` povezuje Leaflet, občinske in
-  transakcijske podatke ter POI-je.
-- `src/components/ui/` vsebuje ponovno uporabljene gradnike shadcn/Radix.
-- `src/data/` vsebuje statične agregate, `public/data/` pa večje JSON in
-  GeoJSON datoteke, ki se naložijo ob uporabi.
-
-Aplikacija je odjemalska Vite/React aplikacija. Zemljevid uporablja
-OpenStreetMap, iskanje Nominatim, izbrane POI-poizvedbe pa Overpass API, zato
-te funkcije potrebujejo dostop do interneta.
-
-## Metodološko opozorilo
-
-Trenutno obstajata dva občinska podatkovna vira. Povzetek na začetni strani
-uporablja `src/data/realEstateData.ts`, zemljevid pa ločeni, časovno označeni
-`src/data/municipalityAccessibilityLatest.ts`. V slednjem plače in razmerje
-dostopnosti še niso združeni, leta cen pa niso enaka za vse občine. Zato
-zemljevid občinske kroge, barvno lestvico in razvrstitve omeji na najnovejše
-leto v naboru ter starejših občinskih agregatov ne meša v isti presek.
-
-Vrednosti iz obeh virov zato niso neposredno primerljive. Pred občinsko
-primerjavo ali izračunom dostopnosti je treba preveriti obdobje, vir,
-manjkajoče vrednosti in število transakcij; majhen vzorec je treba obravnavati
-kot orientacijski rezultat.
-
-## Citiranje
-
-Če vam je projekt koristen, prosimo, citirajte naše delo:
+If the project is useful to you, please cite the paper:
 
 ```bibtex
 @inproceedings{hcisi2026realestate,
