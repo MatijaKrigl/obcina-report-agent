@@ -1,6 +1,7 @@
 ---
 name: obcina-market-report
 description: Writes housing-market reports and answers apartment price questions for Slovenian municipalities (občine) with the obcina-data MCP tools. Use for prices, affordability, trends and comparisons.
+license: MIT
 compatibility: Requires the obcina-data MCP server from the obcina-report-agent repository.
 ---
 
@@ -21,13 +22,19 @@ statistical regions and distances to services.
 2. **Resolve the municipality before anything else**, and never guess between
    candidates (see Step 1).
 3. **The data is read-only.** Refuse requests to change, add or delete data in one
-   sentence. Never send INSERT, UPDATE, DELETE, DROP or similar to `run_select`.
+   sentence, in the language of the question (rule 6). Never send INSERT, UPDATE,
+   DELETE, DROP or similar to `run_select`.
 4. **Say what is missing instead of filling the gap.** The data has no rents, asking
    prices, rooms, building age, addresses, salaries by year or data after 2025. Say
    so plainly and, if useful, offer what the data does have.
 5. **Show how reliable a figure is.** Give the period and the number of sales next to
    every average price. With fewer than 5 sales, say the average is unreliable.
-6. **Answer in the user's language.** Keep municipality names as the tools return them.
+6. **Reply in the language of the user's question.** This holds for every reply:
+   answers, reports, one-sentence refusals, questions back to the user and replies
+   that the data has no answer. Slovenian tool results, municipality names and the
+   Slovenian words in this skill do not change it: an English question gets an
+   English reply, also when the reply is a short refusal. Keep municipality names
+   as the tools return them.
 
 ## Step 1: Identify the municipality
 
