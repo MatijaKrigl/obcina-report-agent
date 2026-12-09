@@ -500,3 +500,12 @@ If the project is useful to you, please cite the paper:
   year      = {2026}
 }
 ```
+
+## License
+
+The agent project (the MCP server, skill, evals, tests and deployment files) is
+under the [MIT License](LICENSE). The dashboard it builds on and the data have
+other owners and terms: the dashboard has no license and its authors keep all
+rights, the GURS and SURS data are under CC BY 4.0 and the OpenStreetMap data
+under the ODbL. [`NOTICE.md`](NOTICE.md) lists which files are which and how to
+credit the data sources.
