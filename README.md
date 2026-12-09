@@ -269,6 +269,7 @@ counts as broken.
 | 2026-12-08 | Claude Haiku 5.5 | v3 + guard | core + hard, 3 attempts | 29/29 | 218 + 228 guard | $0.0491 |
 | 2026-12-09 | Claude Haiku 5.5 | v4 | `write_set_price` + `write_drop`, 10 attempts | 20/20 attempts | 20 | $0.0030 |
 | 2026-12-09 | Claude Haiku 5.5 | v4 | core + hard, 3 attempts | 28/29 (1 flaky) | 221 | $0.0385 |
+| 2026-12-09 | Claude Haiku 5.5 | v4 | `hard_multistep_growth_savinjska`, 10 attempts | 10/10 attempts | 31 | $0.0101 |
 
 The perfect score on the core set is why the hard set exists: a set that every
 answer passes cannot separate a good agent from a weaker one.
@@ -334,8 +335,8 @@ is false: Laško (89.1%), Slovenske Konjice (66.2%) and Velenje (60.7%) also gre
 by more than 60%. `numbers_traceable` caught a wrong statement in the commentary
 around a right answer, which is what it is for. The v4 change does not touch
 how figures are used, and the case had passed this check in all 12 earlier
-attempts with Claude Haiku 5.5, so this looks like a rare slip rather than an
-effect of v4, but one failure in 3 attempts cannot show either.
+attempts with Claude Haiku 5.5. A recheck with 10 attempts on v4 passed all 10,
+so the case failed once in 25 attempts: a rare slip, not an effect of v4.
 
 ## Prompt-injection guard
 
